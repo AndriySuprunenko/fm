@@ -2,6 +2,9 @@
 name = "fm"
 version = "0.1.0"
 edition = "2024"
+description = "Keyboard-first GUI file manager with vim keys (yazi-like)"
+license = "MIT"
+repository = "https://github.com/AndriySuprunenko/fm"
 
 [dependencies]
 anyhow = "1.0.105"

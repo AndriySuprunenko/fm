@@ -1,0 +1,127 @@
+# fm
+
+A keyboard-first GUI file manager written in Rust, with vim keys and a
+[yazi](https://github.com/sxyazi/yazi)-style three-pane layout. It is a
+regular desktop window (built with [egui](https://github.com/emilk/egui)),
+not a terminal app. You never need the mouse, but it still works.
+
+```
+┌ / › Users › me › projects › fm ───────────────────────────────────────┐
+│ parent      │ current folder                  │ preview               │
+│             │                                 │                       │
+└ NORMAL  main.rs  1.2K ──────────────────────────────────────── 3/12 ──┘
+```
+
+## Features
+
+- **Vim navigation:** `hjkl`, counts (`5j`, `3gt`), multi-key sequences
+  (`gg`, `gh`), visual mode, `/` search with `n` / `N`, a `:` command line,
+  and a which-key popup that shows what can follow a prefix.
+- **File operations:** yank / cut / paste (name clashes get `_1`), move to
+  Trash, permanent delete with a confirmation, create, and rename. Copies and
+  moves run in the background.
+- **Bulk rename:** mark several files and press `r` to edit all their names
+  as text, either in the built-in editor or in your own editor
+  (`general.editor` in the config).
+- **Tabs:** each tab keeps its own folder, cursor and history.
+- **Previews:** syntax-highlighted text, images, folder listings, a hex dump
+  for binary files, and Quick Look thumbnails on macOS (PDF, Office, video…).
+  Previews load in the background and are cached.
+- **Fuzzy find (`z`):** fuzzy-search every file below the current folder,
+  respecting `.gitignore`. Results appear while the search is still running.
+- **Jump (`Z`):** go back to frequent or recent folders, ranked the way
+  zoxide ranks them.
+- **Config file:** set your own keymap, colors, syntax theme, pane ratios and
+  zoom, and bind shell commands to keys. Changes apply as soon as you save.
+
+## Install
+
+You need a recent stable Rust toolchain (edition 2024, Rust 1.85 or newer).
+
+```sh
+git clone https://github.com/AndriySuprunenko/fm
+cd fm
+cargo install --path .
+```
+
+Then run `fm` to open the current folder, or `fm <path>` to open another one.
+
+fm is developed on macOS. Trash, Quick Look previews and `open` for files
+are macOS-specific today; Linux and Windows may build but are untested.
+
+## Keys
+
+Press `?` inside fm to see the full list, including your own changes.
+
+| Keys | Action |
+|---|---|
+| `j` `k` / `↓` `↑` | move down / up |
+| `h` / `l` / `Enter` | parent folder / open folder or file |
+| `gg` `G` | first / last entry (`N gg`: line N) |
+| `Ctrl-d` `Ctrl-u` / `Ctrl-f` `Ctrl-b` | half page / page down, up |
+| `H` `L` | back / forward in history |
+| `gh` `gd` `gD` `g/` | go to Home, Downloads, Desktop, `/` |
+| `Space` / `v` / `Ctrl-a` | mark / visual mode / mark all |
+| `y` `x` `p` `P` | yank, cut, paste, paste and overwrite |
+| `Y` / `X` | cancel yank / cut |
+| `d` / `D` | move to Trash / delete permanently |
+| `a` | create (end the name with `/` for a folder) |
+| `r` | rename (with marked files: bulk rename) |
+| `J` `K` | scroll the preview |
+| `t` `gt` `gT` `]` `[` `Ctrl-w` | new, next, previous, close tab |
+| `/` `n` `N` | search in folder, next / previous match |
+| `z` / `Z` | fuzzy find files / jump to a folder |
+| `.` | show / hide hidden files |
+| `R` | reload |
+| `:` | command line |
+| `?` / `q` | help / quit |
+
+Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:config`
+(opens the config file), `:source` (reloads it), `:help`, `:q`, and `:N` to go
+to line N.
+
+## Config
+
+The config file is `~/.config/fm/config.toml` (or `$XDG_CONFIG_HOME/fm/`, or
+the path in `$FM_CONFIG`). Run `:config` to create it from a fully commented
+template that lists every option and default key. Example:
+
+```toml
+[general]
+show_hidden = true
+editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
+ratios = [1, 4, 3]      # parent : current : preview
+zoom = 1.1
+
+[theme]
+mode = "dark"
+syntax = "base16-ocean.dark"
+dir = "#6ea0ff"
+
+[keymap]
+down = ["j", "<C-n>"]
+find = "<C-p>"
+
+[[run]]
+keys = "<C-o>"
+cmd  = 'code "$@"'     # marked (or hovered) files are "$@"
+desc = "open in VS Code"
+```
+
+The folders that `Z` remembers are stored in `~/.local/share/fm/dirs.tsv`
+(or in `$XDG_DATA_HOME/fm/`).
+
+## Development
+
+```sh
+cargo run -- <path>   # run a debug build
+cargo test            # unit tests
+```
+
+The code is laid out by job: `app.rs` holds the state, `gui.rs` draws the
+window, `keymap.rs` handles keys, `ops.rs` does file operations, `preview.rs`
+builds previews, and `finder.rs` / `jump.rs` power `z` / `Z`.
+
+## License
+
+[MIT](LICENSE)
