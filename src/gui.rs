@@ -132,6 +132,8 @@ pub struct Gui {
     finder: Option<Finder>,
     /// Enter was pressed before the walk found anything.
     finder_accept: bool,
+    /// Window decorations fm started with (they can't change while running).
+    decorations: Option<config::Decorations>,
 }
 
 impl Gui {
@@ -163,6 +165,7 @@ impl Gui {
             page_rows: 20,
             finder: None,
             finder_accept: false,
+            decorations: None,
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
@@ -183,6 +186,11 @@ impl Gui {
         if cfg.general.ratios.iter().all(|r| *r > 0.0) {
             self.ratios = cfg.general.ratios;
         }
+        let decorations = cfg.general.decorations();
+        if self.decorations.is_some_and(|d| d != decorations) {
+            warnings.push("hide_window_decorations changes apply after restarting fm".into());
+        }
+        self.decorations.get_or_insert(decorations);
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
         let default_syntax = if light { "InspiredGitHub" } else { crate::preview::DEFAULT_SYNTAX_THEME };

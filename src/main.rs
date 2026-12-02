@@ -15,6 +15,7 @@ use anyhow::Result;
 use eframe::egui;
 
 use app::App;
+use config::Decorations;
 use gui::Gui;
 
 fn main() -> Result<()> {
@@ -24,13 +25,23 @@ fn main() -> Result<()> {
         .unwrap_or(std::env::current_dir()?);
     let start = start.canonicalize()?;
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("fm")
-            .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([500.0, 300.0]),
-        ..Default::default()
+    let (cfg, _) = config::load(); // warnings are shown once the window is up
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("fm")
+        .with_inner_size([1100.0, 700.0])
+        .with_min_inner_size([500.0, 300.0]);
+    viewport = match cfg.general.decorations() {
+        Decorations::Full => viewport,
+        // macOS can drop just the title bar and keep a normal resizable
+        // window; elsewhere the closest thing is no decorations at all.
+        Decorations::NoTitlebar if cfg!(target_os = "macos") => viewport
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+            .with_titlebar_buttons_shown(false)
+            .with_fullsize_content_view(true),
+        Decorations::NoTitlebar | Decorations::None => viewport.with_decorations(false),
     };
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     eframe::run_native(
         "fm",

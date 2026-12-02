@@ -92,6 +92,7 @@ show_hidden = true
 editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
 ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1
+hide_window_decorations = "titlebar-only"   # or "yes"; nice with tiling WMs
 
 [theme]
 mode = "dark"

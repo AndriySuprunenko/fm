@@ -31,11 +31,42 @@ pub struct General {
     pub ratios: [f32; 3],
     /// UI scale, 1.0 = normal.
     pub zoom: f32,
+    /// Like kitty's option: "no", "titlebar-only" or "yes". Read at startup.
+    pub hide_window_decorations: String,
+}
+
+/// What `general.hide_window_decorations` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decorations {
+    /// Normal title bar and border.
+    Full,
+    /// No title bar; the window keeps its border and can still be resized.
+    NoTitlebar,
+    /// No title bar and no border.
+    None,
+}
+
+pub const DECORATION_VALUES: &[&str] = &["no", "titlebar-only", "yes"];
+
+impl General {
+    pub fn decorations(&self) -> Decorations {
+        match self.hide_window_decorations.as_str() {
+            "titlebar-only" => Decorations::NoTitlebar,
+            "yes" => Decorations::None,
+            _ => Decorations::Full,
+        }
+    }
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { show_hidden: false, editor: None, ratios: [1.0, 4.0, 3.0], zoom: 1.0 }
+        Self {
+            show_hidden: false,
+            editor: None,
+            ratios: [1.0, 4.0, 3.0],
+            zoom: 1.0,
+            hide_window_decorations: "no".into(),
+        }
     }
 }
 
@@ -152,6 +183,13 @@ impl Config {
         if !(0.5..=3.0).contains(&g.zoom) {
             w.push("general.zoom: must be between 0.5 and 3.0".into());
         }
+        if !DECORATION_VALUES.contains(&g.hide_window_decorations.as_str()) {
+            w.push(format!(
+                "general.hide_window_decorations: expected one of {}, got {:?}",
+                DECORATION_VALUES.join(", "),
+                g.hide_window_decorations
+            ));
+        }
         w
     }
 }
@@ -188,6 +226,9 @@ pub fn template() -> String {
 # editor = "kitty nvim"     # used for bulk rename and :config (FM_EDITOR wins)
 # ratios = [1, 4, 3]        # widths of parent : current : preview
 # zoom = 1.0                # UI scale
+# hide_window_decorations = "no"   # "titlebar-only" (handy with tiling window
+#                                  # managers) or "yes" (no border either);
+#                                  # applies when fm starts
 
 [theme]
 # mode = "dark"             # or "light"
