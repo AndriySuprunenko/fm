@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
 
 use crate::fs::{self, Entry};
+use crate::jump::JumpDb;
 use crate::ops;
 use crate::preview::{Preview, Previewer};
 
@@ -83,6 +84,8 @@ pub struct App {
     /// All tabs; the slot at `active_tab` is a placeholder (its state is live).
     tabs: Vec<TabSlot>,
     pub active_tab: usize,
+    /// Visited folders, for `Z`.
+    pub jumps: JumpDb,
 }
 
 const PREVIEW_CACHE_SIZE: usize = 64;
@@ -111,7 +114,9 @@ impl App {
             history_forward: Vec::new(),
             tabs: vec![TabSlot::default()],
             active_tab: 0,
+            jumps: JumpDb::load(),
         };
+        app.jumps.visit(&app.cwd);
         app.reload();
         app
     }
@@ -249,6 +254,9 @@ impl App {
     fn set_cwd(&mut self, dir: PathBuf) {
         self.remember_cursor();
         self.cursor = self.cursor_memory.get(&dir).copied().unwrap_or(0);
+        if self.entries.is_empty() || dir != self.cwd {
+            self.jumps.visit(&dir);
+        }
         self.cwd = dir;
         self.entries.clear();
         self.error = None;

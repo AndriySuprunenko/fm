@@ -26,6 +26,8 @@ pub enum Mode {
     Confirm(Confirm),
     /// Editing many names at once in the built-in editor.
     BulkRename,
+    /// The fuzzy picker (`z` files, `Z` folders) is open.
+    Finder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,7 @@ impl Mode {
             Mode::Create => "CREATE",
             Mode::Confirm(_) => "CONFIRM",
             Mode::BulkRename => "BULK RENAME",
+            Mode::Finder => "FIND",
         }
     }
 
@@ -99,6 +102,8 @@ pub enum Action {
     Reload,
     Help,
     Quit,
+    Find,
+    Jump,
     /// A `[[run]]` shell command from the config, by index.
     Run(usize),
 }
@@ -152,6 +157,8 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding { name: "search", keys: &["/"], action: Action::Search, desc: "search in folder" },
     DefaultBinding { name: "search_next", keys: &["n"], action: Action::SearchNext, desc: "next match" },
     DefaultBinding { name: "search_prev", keys: &["N"], action: Action::SearchPrev, desc: "previous match" },
+    DefaultBinding { name: "find", keys: &["z"], action: Action::Find, desc: "fuzzy find files below this folder" },
+    DefaultBinding { name: "jump", keys: &["Z"], action: Action::Jump, desc: "jump to a frequent / recent folder" },
     DefaultBinding { name: "command", keys: &[":"], action: Action::Command, desc: "command line" },
     DefaultBinding { name: "toggle_hidden", keys: &["."], action: Action::ToggleHidden, desc: "show / hide hidden files" },
     DefaultBinding { name: "reload", keys: &["R"], action: Action::Reload, desc: "reload" },

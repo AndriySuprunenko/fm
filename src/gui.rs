@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 
 use crate::app::App;
+use crate::finder::{self, Finder};
 use crate::preview::Preview;
 use crate::fs::{Entry, human_size};
 use crate::config::{self, Config, ThemeConfig};
@@ -21,6 +22,8 @@ use crate::keymap::{Action, Confirm, Feed, KeyParser, Keymap, Mode};
 use crate::line::LineEdit;
 
 const ROW_HEIGHT: f32 = 22.0;
+/// Result rows shown in the `z` / `Z` picker.
+const FINDER_ROWS: usize = 14;
 /// How far J / K scroll the preview, in points.
 const PREVIEW_STEP: f32 = 160.0;
 /// Accent colors, from the `[theme]` section of the config.
@@ -125,6 +128,10 @@ pub struct Gui {
     scroll_to_cursor: bool,
     /// How many rows fit in the middle pane (for <C-d>, <C-f>, ...).
     page_rows: usize,
+    /// The `z` / `Z` picker while it is open.
+    finder: Option<Finder>,
+    /// Enter was pressed before the walk found anything.
+    finder_accept: bool,
 }
 
 impl Gui {
@@ -154,6 +161,8 @@ impl Gui {
             show_help: false,
             scroll_to_cursor: true,
             page_rows: 20,
+            finder: None,
+            finder_accept: false,
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
@@ -236,6 +245,14 @@ impl Gui {
     // ---- keyboard ------------------------------------------------------
 
     fn handle_keys(&mut self, ctx: &Context) {
+        // Debug builds: `FM_KEYS="zmain"` types keys once at startup, for
+        // scripted screenshots.
+        #[cfg(debug_assertions)]
+        if let Some(keys) = std::env::var("FM_KEYS").ok().filter(|_| ctx.cumulative_frame_nr() == 2) {
+            for token in crate::keymap::parse_seq(&keys) {
+                self.on_token(ctx, &token);
+            }
+        }
         for token in key_tokens(ctx) {
             self.on_token(ctx, &token);
         }
@@ -251,6 +268,7 @@ impl Gui {
         match self.mode {
             m if m.is_prompt() => self.on_line_input(ctx, token),
             Mode::Confirm(kind) => self.on_confirm(kind, token),
+            Mode::Finder => self.on_finder_key(token),
             // The text box gets the keys itself; we only watch for apply/cancel.
             Mode::BulkRename => match token {
                 "<Esc>" => self.finish_bulk(false),
@@ -411,6 +429,25 @@ impl Gui {
             Action::Reload => app.reload(),
             Action::Help => self.show_help = true,
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Find => {
+                let title = format!("Find in {}", tilde(&app.cwd));
+                let finder = Finder::files(title, app.cwd.clone(), app.show_hidden);
+                self.open_finder(finder);
+            }
+            Action::Jump => {
+                let items: Vec<finder::Item> = app
+                    .jumps
+                    .ranked()
+                    .into_iter()
+                    .filter(|p| *p != app.cwd)
+                    .map(|p| finder::Item { text: tilde(&p), path: p, is_dir: true })
+                    .collect();
+                if items.is_empty() {
+                    app.message = Some("no visited folders yet".into());
+                } else {
+                    self.open_finder(Finder::list("Jump to folder".into(), items));
+                }
+            }
             Action::Run(i) => {
                 if let Some(run) = self.keys.keymap().runs.get(i) {
                     app.run_shell(run.cmd.clone(), run.desc.clone());
@@ -463,6 +500,129 @@ impl Gui {
             _ => {}
         }
         self.scroll_to_cursor = true;
+    }
+
+    // ---- fuzzy finder ----------------------------------------------------
+
+    fn open_finder(&mut self, finder: Finder) {
+        self.finder = Some(finder);
+        self.line.clear();
+        self.mode = Mode::Finder;
+    }
+
+    fn close_finder(&mut self) {
+        self.finder_accept = false;
+        self.finder = None; // dropping it stops the walk
+        self.line.clear();
+        self.mode = Mode::Normal;
+    }
+
+    fn on_finder_key(&mut self, token: &str) {
+        let Some(f) = &mut self.finder else { return self.close_finder() };
+        match token {
+            "<Esc>" | "<C-c>" => return self.close_finder(),
+            "<Down>" | "<C-n>" | "<C-j>" | "<Tab>" => f.move_selection(1),
+            "<Up>" | "<C-p>" | "<C-k>" | "<S-Tab>" => f.move_selection(-1),
+            "<PageDown>" | "<C-d>" => f.move_selection(FINDER_ROWS as isize / 2),
+            "<PageUp>" | "<C-u>" => f.move_selection(-(FINDER_ROWS as isize / 2)),
+            "<CR>" => {
+                if f.is_loading() && f.matches().is_empty() {
+                    // Typed faster than the walk: go as soon as it finishes.
+                    self.finder_accept = true;
+                    return;
+                }
+                self.accept_finder();
+                return;
+            }
+            t => {
+                self.finder_accept = false;
+                if self.line.handle(t) {
+                    f.set_query(self.line.text());
+                }
+            }
+        }
+        f.scroll_into_view(FINDER_ROWS);
+    }
+
+    fn accept_finder(&mut self) {
+        let Some(f) = &mut self.finder else { return };
+        let target = f.selected_item().map(|i| (i.path.clone(), i.is_dir));
+        self.close_finder();
+        match target {
+            Some((path, true)) => self.app.cd_checked(path),
+            Some((path, false)) => self.app.reveal(&path),
+            None => self.app.message = Some("no match".into()),
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// Centered popup near the top: query line, then the best matches with
+    /// the matched characters highlighted.
+    fn finder_popup(&mut self, ctx: &Context) {
+        let Some(f) = &mut self.finder else { return };
+        let width = (ctx.content_rect().width() - 80.0).clamp(300.0, 760.0);
+        let accent = self.colors.mark;
+        let dir_color = self.colors.dir;
+        let (before, after) = self.line.split();
+        let input = format!("> {before}▏{after}");
+        egui::Area::new(egui::Id::unique("finder"))
+            .anchor(Align2::CENTER_TOP, [0.0, 60.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&f.title).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let total = f.total();
+                            let shown = f.matches().len();
+                            let more = if f.truncated() { "+" } else { "" };
+                            ui.label(RichText::new(format!("{shown}/{total}{more}")).monospace().weak());
+                            if f.is_loading() {
+                                ui.spinner();
+                            }
+                        });
+                    });
+                    ui.label(RichText::new(input).monospace().size(15.0));
+                    ui.separator();
+                    let top = f.top;
+                    let rows: Vec<usize> =
+                        f.matches().iter().skip(top).take(FINDER_ROWS).map(|&(_, i)| i).collect();
+                    if rows.is_empty() {
+                        let text = if f.is_loading() { "searching…" } else { "no matches" };
+                        ui.label(RichText::new(text).weak());
+                    }
+                    for (row, i) in rows.into_iter().enumerate() {
+                        let selected = f.top + row == f.selected;
+                        let hl: HashSet<u32> = f.highlights(i).into_iter().collect();
+                        let item = f.item(i);
+                        let base = if item.is_dir { dir_color } else { ui.visuals().text_color() };
+                        let mut job = egui::text::LayoutJob::default();
+                        let font = FontId::monospace(14.0);
+                        for (ci, ch) in item.text.chars().enumerate() {
+                            let matched = hl.contains(&(ci as u32));
+                            let format = egui::TextFormat {
+                                font_id: font.clone(),
+                                color: if matched { accent } else { base },
+                                underline: if matched {
+                                    egui::Stroke::new(1.0, accent)
+                                } else {
+                                    egui::Stroke::NONE
+                                },
+                                ..Default::default()
+                            };
+                            job.append(ch.encode_utf8(&mut [0; 4]), 0.0, format);
+                        }
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        job.wrap.max_width = width - 12.0;
+                        let fill = if selected { ui.visuals().selection.bg_fill } else { Color32::TRANSPARENT };
+                        egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(4, 1)).show(ui, |ui| {
+                            ui.set_width(width - 8.0);
+                            ui.label(job);
+                        });
+                    }
+                });
+            });
     }
 
     /// `y` confirms a pending trash / delete; any other key cancels.
@@ -819,6 +979,7 @@ impl Gui {
                 Mode::Rename | Mode::Create => self.colors.yank,
                 Mode::Confirm(_) => self.colors.cut,
                 Mode::BulkRename => self.colors.yank,
+                Mode::Finder => Color32::from_rgb(120, 200, 120),
             };
             ui.label(
                 RichText::new(format!(" {} ", self.mode.label()))
@@ -841,6 +1002,9 @@ impl Gui {
                 }
                 Mode::Confirm(_) => {
                     ui.label(RichText::new("y to confirm, any other key cancels").strong());
+                }
+                Mode::Finder => {
+                    ui.label(RichText::new("↑↓ / C-n C-p  move    Enter  go    Esc  close").weak());
                 }
                 _ => {
                     if let Some(err) = &self.app.error {
@@ -1231,6 +1395,14 @@ impl eframe::App for Gui {
         if self.app.has_tasks() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        if let Some(f) = &mut self.finder {
+            f.poll();
+            if f.is_loading() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            } else if self.finder_accept {
+                self.accept_finder();
+            }
+        }
         self.handle_keys(&ctx);
 
         let mut clicks = Vec::new();
@@ -1261,6 +1433,7 @@ impl eframe::App for Gui {
         self.which_key(&ctx);
         self.confirm_dialog(&ctx);
         self.bulk_dialog(&ctx);
+        self.finder_popup(&ctx);
         self.help(&ctx);
 
         self.scroll_to_cursor = false;

@@ -1,7 +1,9 @@
 mod app;
 mod config;
+mod finder;
 mod fs;
 mod gui;
+mod jump;
 mod keymap;
 mod line;
 mod ops;
