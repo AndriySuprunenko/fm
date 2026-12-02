@@ -1,0 +1,294 @@
+//! The config file: `~/.config/fm/config.toml` (or `$FM_CONFIG`).
+//!
+//! Every setting is optional. A missing file means defaults; a broken file
+//! also means defaults, plus a warning shown in the app.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+use crate::keymap::DEFAULTS;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub general: General,
+    pub theme: ThemeConfig,
+    /// action name → key or list of keys.
+    pub keymap: HashMap<String, Keys>,
+    /// Shell commands bound to keys.
+    pub run: Vec<RunConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct General {
+    pub show_hidden: bool,
+    /// Command for bulk rename and `:config`, e.g. "kitty nvim".
+    pub editor: Option<String>,
+    /// Widths of parent : current : preview.
+    pub ratios: [f32; 3],
+    /// UI scale, 1.0 = normal.
+    pub zoom: f32,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self { show_hidden: false, editor: None, ratios: [1.0, 4.0, 3.0], zoom: 1.0 }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ThemeConfig {
+    /// "dark" or "light".
+    pub mode: Option<String>,
+    /// Syntax highlighting theme for previews.
+    pub syntax: Option<String>,
+    pub dir: Option<String>,
+    pub link: Option<String>,
+    pub mark: Option<String>,
+    pub yank: Option<String>,
+    pub cut: Option<String>,
+}
+
+/// `"j"` or `["j", "<Down>"]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Keys {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Keys {
+    pub fn list(&self) -> Vec<&str> {
+        match self {
+            Keys::One(k) => vec![k.as_str()],
+            Keys::Many(ks) => ks.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunConfig {
+    pub keys: Keys,
+    /// Run with `sh -c`; the marked (or hovered) files are `"$@"`.
+    pub cmd: String,
+    #[serde(default)]
+    pub desc: Option<String>,
+}
+
+/// Syntax themes bundled with syntect.
+pub const SYNTAX_THEMES: &[&str] = &[
+    "base16-ocean.dark",
+    "base16-eighties.dark",
+    "base16-mocha.dark",
+    "base16-ocean.light",
+    "InspiredGitHub",
+    "Solarized (dark)",
+    "Solarized (light)",
+];
+
+pub fn path() -> PathBuf {
+    if let Some(p) = std::env::var_os("FM_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("fm").join("config.toml")
+}
+
+/// Read and parse the config. Returns defaults plus a warning on errors.
+pub fn load() -> (Config, Vec<String>) {
+    let path = path();
+    match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
+        Err(e) => (Config::default(), vec![format!("cannot read {}: {e}", path.display())]),
+        Ok(text) => parse(&text),
+    }
+}
+
+pub fn parse(text: &str) -> (Config, Vec<String>) {
+    match toml::from_str::<Config>(text) {
+        Ok(cfg) => {
+            let warnings = cfg.check();
+            (cfg, warnings)
+        }
+        // toml errors are multi-line with a source snippet; keep it short.
+        Err(e) => (Config::default(), vec![format!("config ignored: {}", e.message())]),
+    }
+}
+
+impl Config {
+    /// Problems the TOML parser can't see.
+    fn check(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        let t = &self.theme;
+        for (name, value) in [("dir", &t.dir), ("link", &t.link), ("mark", &t.mark), ("yank", &t.yank), ("cut", &t.cut)] {
+            if let Some(v) = value {
+                if let Err(e) = parse_color(v) {
+                    w.push(format!("theme.{name}: {e}"));
+                }
+            }
+        }
+        if let Some(mode) = &t.mode {
+            if mode != "dark" && mode != "light" {
+                w.push(format!("theme.mode: expected \"dark\" or \"light\", got {mode:?}"));
+            }
+        }
+        if let Some(s) = &t.syntax {
+            if !SYNTAX_THEMES.contains(&s.as_str()) {
+                w.push(format!("theme.syntax: unknown theme {s:?} (choose one of: {})", SYNTAX_THEMES.join(", ")));
+            }
+        }
+        let g = &self.general;
+        if g.ratios.iter().any(|r| *r <= 0.0) {
+            w.push("general.ratios: all three must be positive".into());
+        }
+        if !(0.5..=3.0).contains(&g.zoom) {
+            w.push("general.zoom: must be between 0.5 and 3.0".into());
+        }
+        w
+    }
+}
+
+/// `#rrggbb` or `#rgb`.
+pub fn parse_color(s: &str) -> Result<[u8; 3], String> {
+    let hex = s.strip_prefix('#').ok_or_else(|| format!("{s:?} should look like \"#6ea0ff\""))?;
+    let digits: Vec<u8> = hex
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("{s:?} is not a hex color"))?;
+    match digits.as_slice() {
+        [r, g, b] => Ok([r * 17, g * 17, b * 17]),
+        [r1, r2, g1, g2, b1, b2] => Ok([r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2]),
+        _ => Err(format!("{s:?} should have 3 or 6 hex digits")),
+    }
+}
+
+fn toml_list(keys: &[&str]) -> String {
+    let quoted: Vec<String> = keys.iter().map(|k| format!("{k:?}")).collect();
+    if quoted.len() == 1 { quoted[0].clone() } else { format!("[{}]", quoted.join(", ")) }
+}
+
+/// A fully commented config listing every option and default binding.
+/// Uncommenting any line gives a valid setting.
+pub fn template() -> String {
+    let mut out = String::from(
+        r##"# fm config. Every line is optional; remove the leading "# " to change one.
+# fm reloads this file automatically when you save it.
+
+[general]
+# show_hidden = false
+# editor = "kitty nvim"     # used for bulk rename and :config (FM_EDITOR wins)
+# ratios = [1, 4, 3]        # widths of parent : current : preview
+# zoom = 1.0                # UI scale
+
+[theme]
+# mode = "dark"             # or "light"
+# syntax = "base16-ocean.dark"
+"##,
+    );
+    out.push_str(&format!("#   syntax themes: {}\n", SYNTAX_THEMES.join(", ")));
+    out.push_str(
+        r##"# dir  = "#6ea0ff"
+# link = "#5ac8c8"
+# mark = "#ebaf46"
+# yank = "#78c878"
+# cut  = "#e66464"
+
+[keymap]
+# Each action takes one key ("x") or a list (["x", "<C-x>"]).
+# Setting an action replaces its default keys. A key you give to one action
+# is taken away from any other default action that had it. Use [] to unbind.
+#
+# Key names: a  G  ?  gg  <C-d> (Ctrl)  <D-s> (Cmd)  <Esc>  <CR>  <Space>
+#            <Tab>  <BS>  <Del>  <Up> <Down> <Left> <Right>  <PageUp> <PageDown>
+#            <Home> <End>  <lt> (for "<")
+"##,
+    );
+    let width = DEFAULTS.iter().map(|d| d.name.len()).max().unwrap_or(0);
+    for d in DEFAULTS {
+        out.push_str(&format!("# {:width$} = {:28} # {}\n", d.name, toml_list(d.keys), d.desc));
+    }
+    out.push_str(
+        r##"
+# Shell commands on the marked files (or the hovered one), run in the
+# current folder. The files are passed as "$@" ("$1" is the first).
+#
+# [[run]]
+# keys = "<C-o>"
+# cmd  = 'code "$@"'
+# desc = "open in VS Code"
+#
+# [[run]]
+# keys = "gz"
+# cmd  = 'zip -r archive.zip "$@"'
+# desc = "zip into archive.zip"
+"##,
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keymap::Keymap;
+
+    #[test]
+    fn empty_and_missing_sections_are_defaults() {
+        let (cfg, warnings) = parse("");
+        assert!(warnings.is_empty());
+        assert_eq!(cfg.general.ratios, [1.0, 4.0, 3.0]);
+        assert!(cfg.keymap.is_empty());
+    }
+
+    #[test]
+    fn template_uncommented_is_valid_and_equals_defaults() {
+        // Uncomment every "# key = value" line of the template.
+        let uncommented: String = template()
+            .lines()
+            .map(|l| {
+                let body = l.strip_prefix("# ").unwrap_or(l);
+                let is_setting = body.split_once(" = ").is_some_and(|(k, _)| {
+                    !k.trim().is_empty() && k.trim().chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                });
+                if is_setting || body.starts_with("[[run]]") || body.starts_with("keys") || body.starts_with("cmd") || body.starts_with("desc") {
+                    format!("{body}\n")
+                } else {
+                    format!("{l}\n")
+                }
+            })
+            .collect();
+        let (cfg, warnings) = parse(&uncommented);
+        assert!(warnings.is_empty(), "{warnings:?}\n{uncommented}");
+        assert_eq!(cfg.keymap.len(), DEFAULTS.len());
+        assert_eq!(cfg.run.len(), 2);
+        let (_, warnings) = Keymap::from_config(&cfg.keymap, &cfg.run);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn reports_problems() {
+        let (_, w) = parse("[theme]\ndir = \"blue\"\nmode = \"dim\"\n");
+        assert_eq!(w.len(), 2, "{w:?}");
+        let (_, w) = parse("[general]\nshow_hiden = true\n");
+        assert!(w[0].contains("show_hiden"), "{w:?}");
+        let (cfg, w) = parse("[keymap]\ndown = \"n\"\nup = [\"e\", \"<Up>\"]\n");
+        assert!(w.is_empty());
+        assert_eq!(cfg.keymap["up"].list(), ["e", "<Up>"]);
+    }
+
+    #[test]
+    fn colors() {
+        assert_eq!(parse_color("#6ea0ff"), Ok([0x6e, 0xa0, 0xff]));
+        assert_eq!(parse_color("#fff"), Ok([255, 255, 255]));
+        assert!(parse_color("6ea0ff").is_err());
+        assert!(parse_color("#12345").is_err());
+    }
+}

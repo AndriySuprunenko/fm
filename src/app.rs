@@ -1,0 +1,798 @@
+//! Application state and the actions that change it.
+//! This module knows nothing about how things are drawn.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::SystemTime;
+
+use crate::fs::{self, Entry};
+use crate::ops;
+use crate::preview::{Preview, Previewer};
+
+/// Facts about the hovered entry, shown above the preview.
+pub struct FileInfo {
+    /// Files only.
+    pub size: Option<u64>,
+    pub modified: Option<String>,
+    /// `ls -l` style, e.g. `drwxr-xr-x`.
+    pub permissions: String,
+    pub link_target: Option<String>,
+}
+
+/// Identifies a version of a file for the preview cache.
+type Stamp = (Option<SystemTime>, u64);
+
+/// Files yanked (`y`) or cut (`x`), waiting to be pasted.
+#[derive(Clone)]
+pub struct Clipboard {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+/// Result a background task sends back when it finishes.
+struct TaskDone {
+    summary: String,
+    errors: Vec<String>,
+    /// Put the cursor here afterwards, if it is in the current folder.
+    select: Option<PathBuf>,
+}
+
+/// A file operation running on a worker thread.
+struct Task {
+    label: String,
+    rx: Receiver<TaskDone>,
+}
+
+/// Saved state of a tab that is not on screen. The active tab's state
+/// lives directly in `App`; switching tabs swaps it in and out.
+#[derive(Default)]
+struct TabSlot {
+    cwd: PathBuf,
+    hovered: Option<PathBuf>,
+    history_back: Vec<PathBuf>,
+    history_forward: Vec<PathBuf>,
+}
+
+pub struct App {
+    pub cwd: PathBuf,
+    pub entries: Vec<Entry>,
+    pub cursor: usize,
+    pub parent_entries: Vec<Entry>,
+    pub parent_cursor: usize,
+    pub preview: Arc<Preview>,
+    /// Bumped every time the hovered entry changes; tags preview requests.
+    pub preview_id: u64,
+    pub info: Option<FileInfo>,
+    previewer: Previewer,
+    preview_cache: HashMap<PathBuf, (Stamp, Arc<Preview>)>,
+    pub show_hidden: bool,
+    pub error: Option<String>,
+    /// Non-error feedback such as "Yanked 3 items".
+    pub message: Option<String>,
+    pub clipboard: Option<Clipboard>,
+    tasks: Vec<Task>,
+    /// Remembers the cursor position per directory, like yazi does.
+    cursor_memory: HashMap<PathBuf, usize>,
+    /// Marked entries (by path, so marks survive changing folders).
+    pub marks: HashSet<PathBuf>,
+    history_back: Vec<PathBuf>,
+    history_forward: Vec<PathBuf>,
+    /// All tabs; the slot at `active_tab` is a placeholder (its state is live).
+    tabs: Vec<TabSlot>,
+    pub active_tab: usize,
+}
+
+const PREVIEW_CACHE_SIZE: usize = 64;
+
+impl App {
+    pub fn new(start: PathBuf) -> Self {
+        let mut app = App {
+            cwd: start,
+            entries: Vec::new(),
+            cursor: 0,
+            parent_entries: Vec::new(),
+            parent_cursor: 0,
+            preview: Arc::new(Preview::Empty),
+            preview_id: 0,
+            info: None,
+            previewer: Previewer::new(),
+            preview_cache: HashMap::new(),
+            show_hidden: false,
+            error: None,
+            message: None,
+            clipboard: None,
+            tasks: Vec::new(),
+            cursor_memory: HashMap::new(),
+            marks: HashSet::new(),
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            tabs: vec![TabSlot::default()],
+            active_tab: 0,
+        };
+        app.reload();
+        app
+    }
+
+    pub fn hovered(&self) -> Option<&Entry> {
+        self.entries.get(self.cursor)
+    }
+
+    /// Re-read the current dir, its parent, and refresh the preview.
+    /// The cursor stays on the same file if it still exists.
+    pub fn reload(&mut self) {
+        let keep = self.hovered().map(|e| e.path.clone());
+        match fs::read_dir(&self.cwd, self.show_hidden) {
+            Ok(entries) => self.entries = entries,
+            Err(e) => {
+                self.entries.clear();
+                self.error = Some(format!("{}: {e}", self.cwd.display()));
+            }
+        }
+        self.cursor = keep
+            .and_then(|p| self.entries.iter().position(|e| e.path == p))
+            .unwrap_or(self.cursor)
+            .min(self.entries.len().saturating_sub(1));
+
+        self.parent_entries.clear();
+        self.parent_cursor = 0;
+        if let Some(parent) = self.cwd.parent() {
+            if let Ok(entries) = fs::read_dir(parent, self.show_hidden) {
+                self.parent_cursor = entries.iter().position(|e| e.path == self.cwd).unwrap_or(0);
+                self.parent_entries = entries;
+            }
+        }
+        self.update_preview();
+    }
+
+    /// Refresh the info header and preview for the hovered entry.
+    /// Folders are listed right away; files go to the background worker
+    /// (unless an up-to-date preview is already cached).
+    fn update_preview(&mut self) {
+        self.preview_id += 1;
+        let Some(e) = self.hovered() else {
+            self.info = None;
+            self.preview = Arc::new(Preview::Empty);
+            return;
+        };
+        let (info, path, is_dir) = (file_info(e), e.path.clone(), e.is_dir);
+        self.info = Some(info);
+        if is_dir {
+            self.preview = Arc::new(match fs::read_dir(&path, self.show_hidden) {
+                Ok(entries) => Preview::Dir(entries),
+                Err(err) => Preview::Error(err.to_string()),
+            });
+            return;
+        }
+        if let Some((stamp, cached)) = self.preview_cache.get(&path) {
+            if *stamp == file_stamp(&path) {
+                self.preview = cached.clone();
+                return;
+            }
+        }
+        self.preview = Arc::new(Preview::Loading);
+        self.previewer.request(self.preview_id, path);
+    }
+
+    /// Change the preview highlighting theme and redo the preview.
+    pub fn set_syntax_theme(&mut self, name: &str) {
+        self.previewer.set_syntax_theme(name);
+        self.preview_cache.clear();
+        self.update_preview();
+    }
+
+    pub fn set_show_hidden(&mut self, show: bool) {
+        if self.show_hidden != show {
+            self.toggle_hidden();
+        }
+    }
+
+    /// Call `f` when a background preview is ready (to trigger a redraw).
+    pub fn set_waker(&self, f: impl Fn() + Send + 'static) {
+        self.previewer.set_waker(f);
+    }
+
+    /// Pick up finished previews. Returns true if the visible one changed.
+    pub fn poll_previews(&mut self) -> bool {
+        let mut changed = false;
+        let results: Vec<_> = self.previewer.results().collect();
+        for (id, path, preview) in results {
+            let preview = Arc::new(preview);
+            // Decoded images are big; re-decoding them is cheap enough.
+            if !matches!(*preview, Preview::Image { .. }) {
+                if self.preview_cache.len() >= PREVIEW_CACHE_SIZE {
+                    self.preview_cache.clear();
+                }
+                self.preview_cache.insert(path.clone(), (file_stamp(&path), preview.clone()));
+            }
+            if id == self.preview_id {
+                self.preview = preview;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn remember_cursor(&mut self) {
+        self.cursor_memory.insert(self.cwd.clone(), self.cursor);
+    }
+
+    // ---- actions -------------------------------------------------------
+
+    /// Put the cursor on entry `i` of the current directory.
+    pub fn select(&mut self, i: usize) {
+        if i < self.entries.len() && i != self.cursor {
+            self.cursor = i;
+            self.update_preview();
+        }
+    }
+
+    pub fn move_cursor(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let max = self.entries.len() as isize - 1;
+        self.select((self.cursor as isize + delta).clamp(0, max) as usize);
+    }
+
+    /// Change the current directory, recording it in history.
+    pub fn cd(&mut self, dir: PathBuf) {
+        if dir != self.cwd {
+            self.history_back.push(self.cwd.clone());
+            self.history_forward.clear();
+        }
+        self.set_cwd(dir);
+    }
+
+    fn set_cwd(&mut self, dir: PathBuf) {
+        self.remember_cursor();
+        self.cursor = self.cursor_memory.get(&dir).copied().unwrap_or(0);
+        self.cwd = dir;
+        self.entries.clear();
+        self.error = None;
+        self.reload();
+    }
+
+    /// Put the cursor on `path` if it is in the current folder.
+    pub fn select_path(&mut self, path: &Path) {
+        if let Some(i) = self.entries.iter().position(|e| e.path == path) {
+            self.select(i);
+        }
+    }
+
+    /// `H`: previous folder in history.
+    pub fn back(&mut self) {
+        if let Some(dir) = self.history_back.pop() {
+            self.history_forward.push(self.cwd.clone());
+            self.set_cwd(dir);
+        }
+    }
+
+    /// `L`: next folder in history.
+    pub fn forward(&mut self) {
+        if let Some(dir) = self.history_forward.pop() {
+            self.history_back.push(self.cwd.clone());
+            self.set_cwd(dir);
+        }
+    }
+
+    /// cd into `dir` if it is an existing directory, else report an error.
+    pub fn cd_checked(&mut self, dir: PathBuf) {
+        if dir.is_dir() {
+            self.cd(dir);
+        } else {
+            self.error = Some(format!("not a folder: {}", dir.display()));
+        }
+    }
+
+    /// Show `path` in its parent directory with the cursor on it.
+    pub fn reveal(&mut self, path: &Path) {
+        let Some(parent) = path.parent() else { return };
+        self.cd(parent.to_path_buf());
+        if let Some(i) = self.entries.iter().position(|e| e.path == path) {
+            self.select(i);
+        }
+    }
+
+    /// `l` / Enter / double-click: open the hovered entry.
+    /// Directories are entered; files open in the system's default app.
+    pub fn enter(&mut self) {
+        let Some(entry) = self.hovered() else { return };
+        let path = entry.path.clone();
+        if entry.is_dir {
+            self.cd(path);
+        } else if let Err(e) = open_external(&path) {
+            self.error = Some(format!("cannot open {}: {e}", path.display()));
+        }
+    }
+
+    /// `h`: go to the parent, with the cursor on the dir we came from.
+    pub fn leave(&mut self) {
+        let cwd = self.cwd.clone();
+        self.reveal(&cwd);
+    }
+
+    // ---- marks ---------------------------------------------------------
+
+    pub fn is_marked(&self, path: &Path) -> bool {
+        self.marks.contains(path)
+    }
+
+    pub fn toggle_mark(&mut self) {
+        if let Some(p) = self.hovered().map(|e| e.path.clone()) {
+            if !self.marks.remove(&p) {
+                self.marks.insert(p);
+            }
+        }
+    }
+
+    /// Mark entries `from..=to` of the current folder (visual mode).
+    pub fn mark_range(&mut self, from: usize, to: usize) {
+        let (a, b) = if from <= to { (from, to) } else { (to, from) };
+        for e in self.entries.iter().skip(a).take(b - a + 1) {
+            self.marks.insert(e.path.clone());
+        }
+    }
+
+    pub fn mark_all(&mut self) {
+        self.marks.extend(self.entries.iter().map(|e| e.path.clone()));
+    }
+
+    pub fn clear_marks(&mut self) {
+        self.marks.clear();
+    }
+
+    // ---- search --------------------------------------------------------
+
+    /// Index of the first entry whose name contains `query`, scanning from
+    /// `start` (inclusive) and wrapping around. Smart case: case-sensitive
+    /// only if the query has an uppercase letter.
+    pub fn find(&self, query: &str, start: usize, forward: bool) -> Option<usize> {
+        let len = self.entries.len();
+        if query.is_empty() || len == 0 {
+            return None;
+        }
+        let case_sensitive = query.chars().any(char::is_uppercase);
+        let q = if case_sensitive { query.to_string() } else { query.to_lowercase() };
+        let start = start % len;
+        (0..len)
+            .map(|k| if forward { (start + k) % len } else { (start + len - k) % len })
+            .find(|&i| {
+                let name = &self.entries[i].name;
+                if case_sensitive { name.contains(&q) } else { name.to_lowercase().contains(&q) }
+            })
+    }
+
+    pub fn toggle_hidden(&mut self) {
+        self.show_hidden = !self.show_hidden;
+        self.reload();
+    }
+
+    // ---- tabs ------------------------------------------------------------
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    /// Folder name shown for each tab.
+    pub fn tab_titles(&self) -> Vec<String> {
+        (0..self.tabs.len())
+            .map(|i| {
+                let cwd = if i == self.active_tab { &self.cwd } else { &self.tabs[i].cwd };
+                cwd.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
+    fn save_tab(&mut self) -> TabSlot {
+        TabSlot {
+            cwd: self.cwd.clone(),
+            hovered: self.hovered().map(|e| e.path.clone()),
+            history_back: std::mem::take(&mut self.history_back),
+            history_forward: std::mem::take(&mut self.history_forward),
+        }
+    }
+
+    fn load_tab(&mut self, slot: TabSlot) {
+        self.remember_cursor();
+        self.cursor = self.cursor_memory.get(&slot.cwd).copied().unwrap_or(0);
+        self.cwd = slot.cwd;
+        self.history_back = slot.history_back;
+        self.history_forward = slot.history_forward;
+        self.entries.clear();
+        self.error = None;
+        self.reload();
+        if let Some(p) = slot.hovered {
+            self.select_path(&p);
+        }
+    }
+
+    /// `t`: open a new tab at `dir`, right after the current one.
+    pub fn new_tab(&mut self, dir: PathBuf) {
+        self.tabs[self.active_tab] = self.save_tab();
+        self.active_tab += 1;
+        self.tabs.insert(self.active_tab, TabSlot::default());
+        self.load_tab(TabSlot { cwd: dir, ..Default::default() });
+    }
+
+    pub fn switch_tab(&mut self, i: usize) {
+        if i == self.active_tab || i >= self.tabs.len() {
+            return;
+        }
+        self.tabs[self.active_tab] = self.save_tab();
+        self.active_tab = i;
+        let slot = std::mem::take(&mut self.tabs[i]);
+        self.load_tab(slot);
+    }
+
+    /// Close the current tab. Returns false if it is the last one.
+    pub fn close_tab(&mut self) -> bool {
+        if self.tabs.len() == 1 {
+            return false;
+        }
+        self.tabs.remove(self.active_tab);
+        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        let slot = std::mem::take(&mut self.tabs[self.active_tab]);
+        self.load_tab(slot);
+        true
+    }
+
+    // ---- file operations -----------------------------------------------
+
+    /// What an operation acts on: the marked files, or else the hovered one.
+    pub fn targets(&self) -> Vec<PathBuf> {
+        if self.marks.is_empty() {
+            self.hovered().map(|e| vec![e.path.clone()]).unwrap_or_default()
+        } else {
+            let mut v: Vec<_> = self.marks.iter().cloned().collect();
+            v.sort();
+            v
+        }
+    }
+
+    /// `y` (cut = false) / `x` (cut = true).
+    pub fn yank(&mut self, cut: bool) {
+        let paths = self.targets();
+        if paths.is_empty() {
+            return;
+        }
+        let verb = if cut { "Cut" } else { "Yanked" };
+        self.message = Some(format!("{verb} {}", plural(paths.len())));
+        self.clipboard = Some(Clipboard { paths, cut });
+        self.clear_marks();
+    }
+
+    /// `p` / `P`: paste the clipboard into the current folder.
+    pub fn paste(&mut self, overwrite: bool) {
+        let Some(cb) = self.clipboard.clone() else {
+            self.error = Some("nothing to paste: yank (y) or cut (x) first".into());
+            return;
+        };
+        if cb.cut {
+            self.clipboard = None; // the files are about to move
+        }
+        let dest = self.cwd.clone();
+        let n = cb.paths.len();
+        let label = format!("{} {}", if cb.cut { "Moving" } else { "Copying" }, plural(n));
+        self.spawn(label, move || {
+            let r = ops::paste(&cb.paths, &dest, cb.cut, overwrite);
+            TaskDone {
+                summary: format!("{} {}", if cb.cut { "Moved" } else { "Copied" }, plural(r.done.len())),
+                select: r.done.first().cloned(),
+                errors: r.errors,
+            }
+        });
+    }
+
+    pub fn trash(&mut self, paths: Vec<PathBuf>) {
+        self.forget(&paths);
+        let label = format!("Trashing {}", plural(paths.len()));
+        self.spawn(label, move || {
+            let errors = ops::trash(&paths).err().into_iter().collect();
+            TaskDone { summary: format!("Moved {} to Trash", plural(paths.len())), errors, select: None }
+        });
+    }
+
+    pub fn delete(&mut self, paths: Vec<PathBuf>) {
+        self.forget(&paths);
+        let label = format!("Deleting {}", plural(paths.len()));
+        self.spawn(label, move || {
+            let errors = ops::delete(&paths);
+            TaskDone { summary: format!("Deleted {}", plural(paths.len())), errors, select: None }
+        });
+    }
+
+    /// `a`: create a file, or a folder if the name ends with `/`.
+    pub fn create(&mut self, name: &str) {
+        match ops::create(&self.cwd, name) {
+            Ok(path) => {
+                self.reload();
+                self.select_path(&path);
+                self.message = Some(format!("Created {}", name.trim()));
+            }
+            Err(e) => self.error = Some(format!("create {name}: {e}")),
+        }
+    }
+
+    /// `r`: rename the hovered entry.
+    pub fn rename(&mut self, new_name: &str) {
+        let Some(old) = self.hovered().map(|e| e.path.clone()) else { return };
+        match ops::rename(&old, new_name) {
+            Ok(path) => {
+                if self.marks.remove(&old) {
+                    self.marks.insert(path.clone());
+                }
+                self.reload();
+                self.select_path(&path);
+            }
+            Err(e) => self.error = Some(format!("rename: {e}")),
+        }
+    }
+
+    /// Apply an edited bulk-rename list right away (built-in editor).
+    pub fn bulk_rename(&mut self, old: &[PathBuf], text: &str) {
+        match ops::plan_bulk_rename(old, text, &self.cwd) {
+            Err(e) => self.error = Some(format!("bulk rename: {e}")),
+            Ok(plan) if plan.is_empty() => self.message = Some("Nothing renamed".into()),
+            Ok(plan) => {
+                let report = ops::execute_bulk_rename(&plan);
+                self.clear_marks();
+                self.reload();
+                if let Some(first) = report.done.first() {
+                    self.select_path(first);
+                }
+                match report.errors.first() {
+                    None => self.message = Some(format!("Renamed {}", plural(report.done.len()))),
+                    Some(e) => self.error = Some(format!("bulk rename: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Bulk rename in an external editor command (e.g. `kitty nvim`):
+    /// write the list to a temp file, wait for the editor, then apply.
+    pub fn bulk_rename_external(&mut self, old: Vec<PathBuf>, text: String, editor: String) {
+        let base = self.cwd.clone();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let file = std::env::temp_dir().join(format!("fm-bulk-rename-{}-{nanos}.txt", std::process::id()));
+        if let Err(e) = std::fs::write(&file, text + "\n") {
+            self.error = Some(format!("bulk rename: {e}"));
+            return;
+        }
+        self.clear_marks();
+        self.spawn(format!("Renaming {} in {editor}", plural(old.len())), move || {
+            let fail = |e: String| TaskDone { summary: "Bulk rename".into(), errors: vec![e], select: None };
+            // `sh -c` lets FM_EDITOR contain arguments, e.g. "kitty nvim".
+            let status = Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+            let text = std::fs::read_to_string(&file);
+            let _ = std::fs::remove_file(&file);
+            match status {
+                Err(e) => return fail(format!("cannot run {editor}: {e}")),
+                Ok(s) if !s.success() => return fail(format!("{editor} exited with {s}; nothing renamed")),
+                Ok(_) => {}
+            }
+            let text = match text {
+                Ok(t) => t,
+                Err(e) => return fail(e.to_string()),
+            };
+            match ops::plan_bulk_rename(&old, &text, &base) {
+                Err(e) => fail(e),
+                Ok(plan) => {
+                    let r = ops::execute_bulk_rename(&plan);
+                    TaskDone {
+                        summary: format!("Renamed {}", plural(r.done.len())),
+                        select: r.done.first().cloned(),
+                        errors: r.errors,
+                    }
+                }
+            }
+        });
+    }
+
+    /// A `[[run]]` command: `sh -c cmd sh <targets>` in the current folder.
+    pub fn run_shell(&mut self, cmd: String, desc: String) {
+        let targets = self.targets();
+        let cwd = self.cwd.clone();
+        self.spawn(desc.clone(), move || {
+            let output = Command::new("sh")
+                .arg("-c")
+                .arg(&cmd)
+                .arg("sh")
+                .args(&targets)
+                .current_dir(&cwd)
+                .stdin(Stdio::null())
+                .output();
+            let errors = match output {
+                Err(e) => vec![format!("cannot run: {e}")],
+                Ok(o) if !o.status.success() => {
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+                    vec![format!("{} {last}", o.status)]
+                }
+                Ok(_) => Vec::new(),
+            };
+            TaskDone { summary: format!("Ran: {desc}"), errors, select: None }
+        });
+    }
+
+    /// Open a text file for editing: in `editor` if given (not waited
+    /// for), else the system's default text editor.
+    pub fn edit_file(&mut self, path: &Path, editor: Option<&str>) {
+        let result = match editor {
+            Some(ed) => Command::new("sh").arg("-c").arg(format!("{ed} \"$1\"")).arg("sh").arg(path).spawn(),
+            None if cfg!(target_os = "macos") => Command::new("open").arg("-t").arg(path).spawn(),
+            None => Command::new("xdg-open").arg(path).spawn(),
+        };
+        match result {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(e) => self.error = Some(format!("cannot open {}: {e}", path.display())),
+        }
+    }
+
+    /// Drop deleted paths from marks and clipboard.
+    fn forget(&mut self, paths: &[PathBuf]) {
+        for p in paths {
+            self.marks.remove(p);
+        }
+        if let Some(cb) = &mut self.clipboard {
+            cb.paths.retain(|p| !paths.contains(p));
+            if cb.paths.is_empty() {
+                self.clipboard = None;
+            }
+        }
+    }
+
+    // ---- background tasks ----------------------------------------------
+
+    fn spawn(&mut self, label: String, job: impl FnOnce() -> TaskDone + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.tasks.push(Task { label, rx });
+    }
+
+    pub fn task_labels(&self) -> impl Iterator<Item = &str> {
+        self.tasks.iter().map(|t| t.label.as_str())
+    }
+
+    pub fn has_tasks(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// Collect finished tasks. Returns true if any finished (UI changed).
+    pub fn poll_tasks(&mut self) -> bool {
+        let mut finished = Vec::new();
+        self.tasks.retain(|t| match t.rx.try_recv() {
+            Ok(done) => {
+                finished.push(done);
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => {
+                finished.push(TaskDone {
+                    summary: format!("{} failed", t.label),
+                    errors: vec!["worker thread crashed".into()],
+                    select: None,
+                });
+                false
+            }
+        });
+        if finished.is_empty() {
+            return false;
+        }
+        self.reload();
+        for done in finished {
+            if let Some(p) = &done.select {
+                self.select_path(p);
+            }
+            match done.errors.as_slice() {
+                [] => self.message = Some(done.summary),
+                [first, rest @ ..] => {
+                    let more = if rest.is_empty() { String::new() } else { format!(" (+{} more)", rest.len()) };
+                    self.error = Some(format!("{}; error: {first}{more}", done.summary));
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Open a file with the OS default application.
+fn open_external(path: &Path) -> std::io::Result<()> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    let mut child = cmd.arg(path).spawn()?;
+    // Reap the child in the background so it doesn't linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn file_stamp(path: &Path) -> Stamp {
+    std::fs::metadata(path).map_or((None, 0), |m| (m.modified().ok(), m.len()))
+}
+
+fn file_info(e: &Entry) -> FileInfo {
+    let meta = std::fs::metadata(&e.path).ok();
+    let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| {
+        let ts = jiff::Timestamp::try_from(t).ok()?;
+        Some(ts.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
+    });
+    FileInfo {
+        size: (!e.is_dir).then_some(e.size),
+        modified,
+        permissions: meta.as_ref().map_or_else(String::new, |m| permissions(m, e.is_symlink)),
+        link_target: e
+            .is_symlink
+            .then(|| std::fs::read_link(&e.path).ok())
+            .flatten()
+            .map(|t| t.display().to_string()),
+    }
+}
+
+#[cfg(unix)]
+fn permissions(meta: &std::fs::Metadata, is_symlink: bool) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = meta.permissions().mode();
+    let kind = if is_symlink { 'l' } else if meta.is_dir() { 'd' } else { '-' };
+    let bits = "rwxrwxrwx".chars().enumerate().map(|(i, c)| if mode & (1 << (8 - i)) != 0 { c } else { '-' });
+    std::iter::once(kind).chain(bits).collect()
+}
+
+#[cfg(not(unix))]
+fn permissions(meta: &std::fs::Metadata, _is_symlink: bool) -> String {
+    if meta.permissions().readonly() { "read-only".into() } else { String::new() }
+}
+
+fn plural(n: usize) -> String {
+    if n == 1 { "1 item".into() } else { format!("{n} items") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_keep_their_own_folder_and_history() {
+        let root = std::env::temp_dir().join(format!("fm-test-tabs-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+
+        let mut app = App::new(a.clone());
+        app.cd(a.join("sub")); // history in tab 1: a -> a/sub
+        app.new_tab(b.clone());
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.tab_titles(), ["sub", "b"]);
+
+        app.switch_tab(0);
+        assert_eq!(app.cwd, a.join("sub"));
+        app.back(); // tab 1's history survived the switch
+        assert_eq!(app.cwd, a);
+
+        app.switch_tab(1);
+        assert_eq!(app.cwd, b);
+        assert!(app.close_tab());
+        assert_eq!((app.active_tab, app.cwd.clone()), (0, a));
+        assert!(!app.close_tab()); // can't close the last tab
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

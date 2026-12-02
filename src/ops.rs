@@ -1,0 +1,409 @@
+//! File operations: copy, move, trash, delete, create, rename.
+//! Pure filesystem code with no UI state, so it can run on a worker thread.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// True if something (file, dir, or even a dangling symlink) is at `p`.
+fn exists(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok()
+}
+
+/// `dir/name`, or `dir/name_1.ext`, `dir/name_2.ext`, ... if that's taken.
+pub fn unique_dest(dir: &Path, name: &OsStr) -> PathBuf {
+    let candidate = dir.join(name);
+    if !exists(&candidate) {
+        return candidate;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().unwrap_or(name).to_string_lossy();
+    let ext = p.extension().map(|e| e.to_string_lossy());
+    (1..)
+        .map(|i| match &ext {
+            Some(ext) => dir.join(format!("{stem}_{i}.{ext}")),
+            None => dir.join(format!("{stem}_{i}")),
+        })
+        .find(|c| !exists(c))
+        .expect("infinite iterator")
+}
+
+/// Copy a file, symlink (as a link), or whole directory tree.
+pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
+        #[cfg(not(unix))]
+        fs::copy(src, dst)?;
+    } else if ft.is_dir() {
+        fs::create_dir(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        // Set permissions last, in case the source dir is read-only.
+        fs::set_permissions(dst, meta.permissions())?;
+    } else {
+        fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
+/// Remove a file, symlink, or directory tree (no trash!).
+pub fn remove_path(p: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(p)?.is_dir() {
+        fs::remove_dir_all(p)
+    } else {
+        fs::remove_file(p)
+    }
+}
+
+/// Move via rename; across filesystems fall back to copy + delete.
+pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::rename(src, dst) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            copy_recursive(src, dst)?;
+            remove_path(src)
+        }
+        other => other,
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    /// Paths that now exist as a result of the operation.
+    pub done: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+
+fn display_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// Copy or move `srcs` into `dest_dir`. Name clashes get a `_1` suffix,
+/// unless `overwrite` is set, in which case the existing item goes to the
+/// trash first.
+pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool) -> Report {
+    let mut report = Report::default();
+    for src in srcs {
+        let Some(name) = src.file_name() else {
+            report.errors.push(format!("cannot paste {}", src.display()));
+            continue;
+        };
+        if dest_dir.starts_with(src) {
+            report.errors.push(format!("cannot paste {} into itself", display_name(src)));
+            continue;
+        }
+        if cut && src.parent() == Some(dest_dir) {
+            continue; // moving into the same folder: nothing to do
+        }
+        let dst = if overwrite {
+            let dst = dest_dir.join(name);
+            if dst == *src {
+                continue;
+            }
+            if exists(&dst) {
+                if let Err(e) = trash(&[dst.clone()]) {
+                    report.errors.push(format!("{}: {e}", display_name(&dst)));
+                    continue;
+                }
+            }
+            dst
+        } else {
+            unique_dest(dest_dir, name)
+        };
+        let result = if cut { move_path(src, &dst) } else { copy_recursive(src, &dst) };
+        match result {
+            Ok(()) => report.done.push(dst),
+            Err(e) => report.errors.push(format!("{}: {e}", display_name(src))),
+        }
+    }
+    report
+}
+
+/// Move paths to the system trash.
+pub fn trash(paths: &[PathBuf]) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // NsFileManager: no Finder automation permission prompt, no sound.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete_all(paths).map_err(|e| e.to_string())
+}
+
+/// Delete permanently. Returns one error string per failure.
+pub fn delete(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .filter_map(|p| remove_path(p).err().map(|e| format!("{}: {e}", display_name(p))))
+        .collect()
+}
+
+fn invalid(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+/// Create a file, or a folder if `name` ends with `/`. Nested names like
+/// `a/b/c.txt` create the missing parents. Returns the top-level item
+/// created inside `dir` (so the caller can put the cursor on it).
+pub fn create(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() || name == "/" {
+        return Err(invalid("empty name"));
+    }
+    if Path::new(name).is_absolute() || name.split('/').any(|c| c == "..") {
+        return Err(invalid("name must stay inside the current folder"));
+    }
+    let path = dir.join(name.trim_end_matches('/'));
+    if exists(&path) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
+    }
+    if name.ends_with('/') {
+        fs::create_dir_all(&path)?;
+    } else {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::File::create_new(&path)?;
+    }
+    let first = Path::new(name).components().next().expect("non-empty name");
+    Ok(dir.join(first))
+}
+
+/// Rename `path` within its folder. Refuses to clobber an existing item.
+pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() || new_name.contains('/') || new_name == "." || new_name == ".." {
+        return Err(invalid("invalid name"));
+    }
+    let parent = path.parent().ok_or_else(|| invalid("cannot rename /"))?;
+    let dst = parent.join(new_name);
+    if dst == path {
+        return Ok(dst);
+    }
+    // On case-insensitive filesystems (macOS default) "a" -> "A" looks like
+    // a clash with itself; allow that.
+    let case_only = display_name(path).to_lowercase() == new_name.to_lowercase();
+    if exists(&dst) && !case_only {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{new_name} already exists")));
+    }
+    fs::rename(path, &dst)?;
+    Ok(dst)
+}
+
+// ---- bulk rename -------------------------------------------------------
+
+/// How a path appears in the bulk-rename list: relative to `base` if it is
+/// inside it, otherwise absolute.
+pub fn display_rel(p: &Path, base: &Path) -> String {
+    match p.strip_prefix(base) {
+        Ok(rel) => rel.to_string_lossy().into_owned(),
+        Err(_) => p.to_string_lossy().into_owned(),
+    }
+}
+
+/// Turn the edited list (one line per path in `old`, same order) into
+/// (from, to) pairs, checking everything before anything is touched.
+pub fn plan_bulk_rename(old: &[PathBuf], text: &str, base: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let mut lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    // Editors often leave a trailing empty line.
+    while lines.len() > old.len() && lines.last() == Some(&"") {
+        lines.pop();
+    }
+    if lines.len() != old.len() {
+        return Err(format!("expected {} lines, got {} — don't add or remove lines", old.len(), lines.len()));
+    }
+
+    let mut plan = Vec::new();
+    let mut seen = HashSet::new();
+    for (i, (src, line)) in old.iter().zip(&lines).enumerate() {
+        let n = i + 1;
+        let line = line.trim();
+        if line.is_empty() {
+            return Err(format!("line {n} is empty"));
+        }
+        let p = Path::new(line);
+        if p.components().any(|c| c == Component::ParentDir) {
+            return Err(format!("line {n}: '..' is not allowed"));
+        }
+        let dst = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
+        if !seen.insert(dst.clone()) {
+            return Err(format!("line {n}: {line} is used twice"));
+        }
+        if dst != *src {
+            plan.push((src.clone(), dst));
+        }
+    }
+
+    let sources: HashSet<&PathBuf> = plan.iter().map(|(s, _)| s).collect();
+    for (src, dst) in &plan {
+        let case_only = src.parent() == dst.parent()
+            && display_name(src).to_lowercase() == display_name(dst).to_lowercase();
+        if exists(dst) && !sources.contains(dst) && !case_only {
+            return Err(format!("{} already exists", display_rel(dst, base)));
+        }
+        if !dst.parent().is_some_and(Path::is_dir) {
+            return Err(format!("no such folder for {}", display_rel(dst, base)));
+        }
+    }
+    Ok(plan)
+}
+
+/// Apply a plan in two phases (everything to a temp name, then to the
+/// final name) so swaps like a→b, b→a work.
+pub fn execute_bulk_rename(plan: &[(PathBuf, PathBuf)]) -> Report {
+    let mut report = Report::default();
+    let mut staged = Vec::new();
+    for (i, (src, dst)) in plan.iter().enumerate() {
+        let tmp = src.with_file_name(format!(".fm-rename-{}-{i}", std::process::id()));
+        match fs::rename(src, &tmp) {
+            Ok(()) => staged.push((tmp, src, dst)),
+            Err(e) => {
+                report.errors.push(format!("{}: {e}", display_name(src)));
+                // Undo phase one so nothing is left half-renamed.
+                for (tmp, src, _) in staged.iter().rev() {
+                    let _ = fs::rename(tmp, src);
+                }
+                return report;
+            }
+        }
+    }
+    for (tmp, src, dst) in staged {
+        match fs::rename(&tmp, dst) {
+            Ok(()) => report.done.push(dst.clone()),
+            Err(e) => {
+                report.errors.push(format!("{}: {e}", display_name(src)));
+                if fs::rename(&tmp, src).is_err() {
+                    report.errors.push(format!("{} was left as {}", display_name(src), tmp.display()));
+                }
+            }
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh, empty temp dir that is removed when dropped.
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let p = std::env::temp_dir().join(format!("fm-test-{tag}-{}-{nanos}", std::process::id()));
+            fs::create_dir_all(&p).unwrap();
+            TempDir(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unique_names() {
+        let t = TempDir::new("unique");
+        fs::write(t.0.join("a.txt"), "x").unwrap();
+        fs::write(t.0.join("a_1.txt"), "x").unwrap();
+        fs::create_dir(t.0.join("dir")).unwrap();
+        assert_eq!(unique_dest(&t.0, OsStr::new("b.txt")), t.0.join("b.txt"));
+        assert_eq!(unique_dest(&t.0, OsStr::new("a.txt")), t.0.join("a_2.txt"));
+        assert_eq!(unique_dest(&t.0, OsStr::new("dir")), t.0.join("dir_1"));
+    }
+
+    #[test]
+    fn copy_and_move_trees() {
+        let t = TempDir::new("copy");
+        let src = t.0.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("sub/f.txt"), "hello").unwrap();
+        let dest = t.0.join("dest");
+        fs::create_dir(&dest).unwrap();
+
+        let r = paste(&[src.clone()], &dest, false, false);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(fs::read_to_string(dest.join("src/sub/f.txt")).unwrap(), "hello");
+
+        // Copying again auto-renames.
+        let r = paste(&[src.clone()], &dest, false, false);
+        assert_eq!(r.done, [dest.join("src_1")]);
+
+        // Cut moves it.
+        let r = paste(&[src.clone()], &dest, true, false);
+        assert_eq!(r.done, [dest.join("src_2")]);
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn refuses_paste_into_itself() {
+        let t = TempDir::new("self");
+        let dir = t.0.join("d");
+        fs::create_dir_all(dir.join("inner")).unwrap();
+        let r = paste(&[dir.clone()], &dir.join("inner"), false, false);
+        assert!(r.done.is_empty());
+        assert_eq!(r.errors.len(), 1);
+    }
+
+    #[test]
+    fn create_and_rename() {
+        let t = TempDir::new("create");
+        assert_eq!(create(&t.0, "new.txt").unwrap(), t.0.join("new.txt"));
+        assert!(t.0.join("new.txt").is_file());
+        assert_eq!(create(&t.0, "folder/").unwrap(), t.0.join("folder"));
+        assert!(t.0.join("folder").is_dir());
+        assert_eq!(create(&t.0, "a/b/c.txt").unwrap(), t.0.join("a"));
+        assert!(t.0.join("a/b/c.txt").is_file());
+        assert!(create(&t.0, "new.txt").is_err());
+        assert!(create(&t.0, "../escape").is_err());
+
+        let renamed = rename(&t.0.join("new.txt"), "renamed.txt").unwrap();
+        assert_eq!(renamed, t.0.join("renamed.txt"));
+        assert!(rename(&renamed, "folder").is_err()); // clash
+        assert!(rename(&renamed, "x/y").is_err());
+    }
+
+    #[test]
+    fn bulk_rename_swaps_and_validates() {
+        let t = TempDir::new("bulk");
+        for (name, body) in [("a", "A"), ("b", "B"), ("c", "C"), ("keep", "K")] {
+            fs::write(t.0.join(name), body).unwrap();
+        }
+        let old = vec![t.0.join("a"), t.0.join("b"), t.0.join("c")];
+
+        // Wrong number of lines, empty line, clash with a file outside the set.
+        assert!(plan_bulk_rename(&old, "a\nb\n", &t.0).is_err());
+        assert!(plan_bulk_rename(&old, "a\n\nc\n", &t.0).is_err());
+        assert!(plan_bulk_rename(&old, "a\nb\nkeep\n", &t.0).is_err());
+        assert!(plan_bulk_rename(&old, "x\nx\nc\n", &t.0).is_err());
+
+        // Swap a <-> b, leave c alone (it is skipped, not renamed).
+        let plan = plan_bulk_rename(&old, "b\na\nc\n", &t.0).unwrap();
+        assert_eq!(plan.len(), 2);
+        let r = execute_bulk_rename(&plan);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(fs::read_to_string(t.0.join("a")).unwrap(), "B");
+        assert_eq!(fs::read_to_string(t.0.join("b")).unwrap(), "A");
+        assert_eq!(fs::read_to_string(t.0.join("c")).unwrap(), "C");
+    }
+
+    #[test]
+    fn delete_removes_trees() {
+        let t = TempDir::new("delete");
+        fs::create_dir_all(t.0.join("d/e")).unwrap();
+        fs::write(t.0.join("f"), "x").unwrap();
+        assert!(delete(&[t.0.join("d"), t.0.join("f")]).is_empty());
+        assert!(!t.0.join("d").exists() && !t.0.join("f").exists());
+    }
+}

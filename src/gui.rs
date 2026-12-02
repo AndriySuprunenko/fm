@@ -1,0 +1,1271 @@
+//! The egui window: path bar, three panes (parent | current | preview),
+//! a vim-style status/command line, plus help and which-key popups.
+//!
+//! Input is keyboard-first: every key becomes a string token (see
+//! `keymap.rs`) and goes through the vim key parser. The mouse still works,
+//! but nothing requires it.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui::{
+    self, Align2, Color32, Context, FontId, Key, Modifiers, RichText, ScrollArea, Sense, Ui,
+};
+
+use crate::app::App;
+use crate::preview::Preview;
+use crate::fs::{Entry, human_size};
+use crate::config::{self, Config, ThemeConfig};
+use crate::keymap::{Action, Confirm, Feed, KeyParser, Keymap, Mode};
+use crate::line::LineEdit;
+
+const ROW_HEIGHT: f32 = 22.0;
+/// How far J / K scroll the preview, in points.
+const PREVIEW_STEP: f32 = 160.0;
+/// Accent colors, from the `[theme]` section of the config.
+#[derive(Clone, Copy)]
+struct Colors {
+    dir: Color32,
+    link: Color32,
+    mark: Color32,
+    yank: Color32,
+    cut: Color32,
+}
+
+impl Colors {
+    fn defaults(light: bool) -> Self {
+        if light {
+            Self {
+                dir: Color32::from_rgb(30, 90, 200),
+                link: Color32::from_rgb(0, 130, 140),
+                mark: Color32::from_rgb(190, 120, 0),
+                yank: Color32::from_rgb(40, 140, 60),
+                cut: Color32::from_rgb(200, 50, 50),
+            }
+        } else {
+            Self {
+                dir: Color32::from_rgb(110, 160, 255),
+                link: Color32::from_rgb(90, 200, 200),
+                mark: Color32::from_rgb(235, 175, 70),
+                yank: Color32::from_rgb(120, 200, 120),
+                cut: Color32::from_rgb(230, 100, 100),
+            }
+        }
+    }
+
+    fn from_config(t: &ThemeConfig, light: bool) -> Self {
+        let d = Self::defaults(light);
+        let pick = |v: &Option<String>, default: Color32| {
+            v.as_deref()
+                .and_then(|s| config::parse_color(s).ok())
+                .map_or(default, |[r, g, b]| Color32::from_rgb(r, g, b))
+        };
+        Self {
+            dir: pick(&t.dir, d.dir),
+            link: pick(&t.link, d.link),
+            mark: pick(&t.mark, d.mark),
+            yank: pick(&t.yank, d.yank),
+            cut: pick(&t.cut, d.cut),
+        }
+    }
+}
+
+/// Something the user clicked; applied after drawing so we don't mutate
+/// the entry lists while iterating over them.
+enum Click {
+    Select(usize),
+    Enter,
+    Reveal(PathBuf),
+    Cd(PathBuf),
+    Tab(usize),
+}
+
+/// State of the built-in bulk-rename editor.
+struct BulkEdit {
+    old: Vec<PathBuf>,
+    /// The names as they were, shown next to the editor.
+    original: String,
+    text: String,
+    /// Give the text box keyboard focus on the next frame.
+    focus: bool,
+}
+
+pub struct Gui {
+    app: App,
+    mode: Mode,
+    keys: KeyParser,
+    colors: Colors,
+    /// Widths of parent : current : preview.
+    ratios: [f32; 3],
+    /// Editor command from the config (FM_EDITOR overrides it).
+    config_editor: Option<String>,
+    /// Problems found in the config file, listed in the `?` help.
+    config_warnings: Vec<String>,
+    /// Modification time of the config file, to reload it when saved.
+    config_stamp: Option<SystemTime>,
+    config_checked: Instant,
+    /// Text typed in Search / Command / Rename / Create mode.
+    line: LineEdit,
+    /// What `d` / `D` will act on once confirmed.
+    confirm_targets: Vec<PathBuf>,
+    bulk: Option<BulkEdit>,
+    /// GPU texture for the image being previewed, keyed by preview id.
+    preview_texture: Option<(u64, egui::TextureHandle)>,
+    /// When the current "Loading" preview started (spinner only if slow).
+    loading_since: Option<(u64, Instant)>,
+    /// Last known scroll offset of the preview, and a pending J/K jump.
+    preview_offset: f32,
+    preview_scroll_to: Option<f32>,
+    last_search: Option<String>,
+    /// Cursor before `/` started, restored if the search is cancelled.
+    search_origin: usize,
+    show_help: bool,
+    /// Set after navigation so the hovered row is scrolled into view.
+    scroll_to_cursor: bool,
+    /// How many rows fit in the middle pane (for <C-d>, <C-f>, ...).
+    page_rows: usize,
+}
+
+impl Gui {
+    pub fn new(app: App, ctx: Context) -> Self {
+        // Redraw as soon as a background preview is ready.
+        let waker_ctx = ctx.clone();
+        app.set_waker(move || waker_ctx.request_repaint());
+        let mut gui = Self {
+            app,
+            mode: Mode::Normal,
+            keys: KeyParser::default(),
+            colors: Colors::defaults(false),
+            ratios: [1.0, 4.0, 3.0],
+            config_editor: None,
+            config_warnings: Vec::new(),
+            config_stamp: config_stamp(),
+            config_checked: Instant::now(),
+            line: LineEdit::default(),
+            confirm_targets: Vec::new(),
+            bulk: None,
+            preview_texture: None,
+            loading_since: None,
+            preview_offset: 0.0,
+            preview_scroll_to: None,
+            last_search: None,
+            search_origin: 0,
+            show_help: false,
+            scroll_to_cursor: true,
+            page_rows: 20,
+        };
+        let (cfg, warnings) = config::load();
+        gui.apply_config(&ctx, cfg, warnings);
+        gui
+    }
+
+    // ---- config ----------------------------------------------------------
+
+    fn apply_config(&mut self, ctx: &Context, cfg: Config, mut warnings: Vec<String>) {
+        let (keymap, keymap_warnings) = Keymap::from_config(&cfg.keymap, &cfg.run);
+        warnings.extend(keymap_warnings);
+        self.keys = KeyParser::new(keymap);
+
+        let light = cfg.theme.mode.as_deref() == Some("light");
+        ctx.set_visuals(if light { egui::Visuals::light() } else { egui::Visuals::dark() });
+        self.colors = Colors::from_config(&cfg.theme, light);
+        ctx.set_zoom_factor(cfg.general.zoom.clamp(0.5, 3.0));
+        if cfg.general.ratios.iter().all(|r| *r > 0.0) {
+            self.ratios = cfg.general.ratios;
+        }
+        self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
+        self.app.set_show_hidden(cfg.general.show_hidden);
+        let default_syntax = if light { "InspiredGitHub" } else { crate::preview::DEFAULT_SYNTAX_THEME };
+        self.app.set_syntax_theme(cfg.theme.syntax.as_deref().unwrap_or(default_syntax));
+
+        if let Some(first) = warnings.first() {
+            let more = if warnings.len() > 1 { format!(" (+{} more, see ?)", warnings.len() - 1) } else { String::new() };
+            self.app.error = Some(format!("config: {first}{more}"));
+        }
+        self.config_warnings = warnings;
+    }
+
+    /// Re-read the config file and apply it.
+    fn reload_config(&mut self, ctx: &Context) {
+        self.config_stamp = config_stamp();
+        let (cfg, warnings) = config::load();
+        let ok = warnings.is_empty();
+        self.apply_config(ctx, cfg, warnings);
+        if ok {
+            self.app.error = None;
+            self.app.message = Some(format!("Config reloaded from {}", tilde(&config::path())));
+        }
+    }
+
+    /// Reload the config if the file changed (checked at most once a second).
+    fn watch_config(&mut self, ctx: &Context) {
+        if self.config_checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.config_checked = Instant::now();
+        if config_stamp() != self.config_stamp {
+            self.reload_config(ctx);
+        }
+    }
+
+    /// `:config`: open the config file, creating a commented template first.
+    fn open_config(&mut self) {
+        let path = config::path();
+        if !path.exists() {
+            let created = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|_| std::fs::write(&path, config::template()));
+            if let Err(e) = created {
+                self.app.error = Some(format!("cannot create {}: {e}", path.display()));
+                return;
+            }
+            self.config_stamp = config_stamp();
+        }
+        let editor = self.editor();
+        self.app.edit_file(&path, editor.as_deref());
+        self.app.message = Some(format!("Editing {}; changes apply when you save", tilde(&path)));
+    }
+
+    /// FM_EDITOR, else `general.editor` from the config.
+    fn editor(&self) -> Option<String> {
+        std::env::var("FM_EDITOR").ok().filter(|e| !e.trim().is_empty()).or_else(|| self.config_editor.clone())
+    }
+
+    // ---- keyboard ------------------------------------------------------
+
+    fn handle_keys(&mut self, ctx: &Context) {
+        for token in key_tokens(ctx) {
+            self.on_token(ctx, &token);
+        }
+    }
+
+    fn on_token(&mut self, ctx: &Context, token: &str) {
+        if self.show_help {
+            if matches!(token, "<Esc>" | "?" | "q") {
+                self.show_help = false;
+            }
+            return;
+        }
+        match self.mode {
+            m if m.is_prompt() => self.on_line_input(ctx, token),
+            Mode::Confirm(kind) => self.on_confirm(kind, token),
+            // The text box gets the keys itself; we only watch for apply/cancel.
+            Mode::BulkRename => match token {
+                "<Esc>" => self.finish_bulk(false),
+                "<C-s>" | "<D-s>" => self.finish_bulk(true),
+                _ => {}
+            },
+            _ => {
+                if !self.keys.has_pending_keys() {
+                    // like vim, a new command clears the previous message
+                    self.app.error = None;
+                    self.app.message = None;
+                }
+                if let Feed::Matched(action, count) = self.keys.feed(token) {
+                    self.run(ctx, action, count);
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, ctx: &Context, action: Action, count: Option<usize>) {
+        let n = count.unwrap_or(1);
+        let step = n as isize;
+        let half = (self.page_rows / 2).max(1) as isize;
+        let page = self.page_rows.max(1) as isize;
+        let last = self.app.entries.len().saturating_sub(1);
+        let cwd_before = self.app.cwd.clone();
+        let tab_before = self.app.active_tab;
+
+        // In visual mode, file operations act on the visual range.
+        if let Mode::Visual { anchor } = self.mode {
+            if matches!(
+                action,
+                Action::Yank | Action::Cut | Action::Trash | Action::Delete | Action::Rename | Action::Run(_)
+            ) {
+                self.app.mark_range(anchor, self.app.cursor);
+                self.mode = Mode::Normal;
+            }
+        }
+        let app = &mut self.app;
+
+        match action {
+            Action::Down => app.move_cursor(step),
+            Action::Up => app.move_cursor(-step),
+            Action::Leave => (0..n).for_each(|_| app.leave()),
+            Action::Enter => app.enter(),
+            Action::Top => app.select(count.map_or(0, |c| c.saturating_sub(1).min(last))),
+            Action::Bottom => app.select(count.map_or(last, |c| c.saturating_sub(1).min(last))),
+            Action::HalfPageDown => app.move_cursor(half * step),
+            Action::HalfPageUp => app.move_cursor(-half * step),
+            Action::PageDown => app.move_cursor(page * step),
+            Action::PageUp => app.move_cursor(-page * step),
+            Action::Back => (0..n).for_each(|_| app.back()),
+            Action::Forward => (0..n).for_each(|_| app.forward()),
+            Action::GoHome => app.cd_checked(home()),
+            Action::GoDownloads => app.cd_checked(home().join("Downloads")),
+            Action::GoDesktop => app.cd_checked(home().join("Desktop")),
+            Action::GoRoot => app.cd_checked(PathBuf::from("/")),
+            Action::ToggleMark => {
+                for _ in 0..n {
+                    app.toggle_mark();
+                    app.move_cursor(1);
+                }
+            }
+            Action::VisualMode => match self.mode {
+                Mode::Visual { anchor } => {
+                    app.mark_range(anchor, app.cursor);
+                    self.mode = Mode::Normal;
+                }
+                _ => self.mode = Mode::Visual { anchor: app.cursor },
+            },
+            Action::SelectAll => app.mark_all(),
+            Action::Escape => match self.mode {
+                Mode::Visual { .. } => self.mode = Mode::Normal,
+                _ => app.clear_marks(),
+            },
+            Action::Search => {
+                self.search_origin = app.cursor;
+                self.line.clear();
+                self.mode = Mode::Search;
+            }
+            Action::SearchNext | Action::SearchPrev => {
+                let forward = action == Action::SearchNext;
+                match self.last_search.clone() {
+                    None => app.error = Some("no previous search".into()),
+                    Some(q) => {
+                        for _ in 0..n {
+                            let len = app.entries.len().max(1);
+                            let start = if forward { app.cursor + 1 } else { app.cursor + len - 1 };
+                            match app.find(&q, start, forward) {
+                                Some(i) => app.select(i),
+                                None => {
+                                    app.error = Some(format!("pattern not found: {q}"));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Action::Command => {
+                self.line.clear();
+                self.mode = Mode::Command;
+            }
+            Action::Yank => app.yank(false),
+            Action::Cut => app.yank(true),
+            Action::Paste => app.paste(false),
+            Action::PasteOverwrite => app.paste(true),
+            Action::ClearClipboard => {
+                if app.clipboard.take().is_some() {
+                    app.message = Some("Clipboard cleared".into());
+                }
+            }
+            Action::Trash | Action::Delete => {
+                self.confirm_targets = app.targets();
+                if !self.confirm_targets.is_empty() {
+                    let kind = if action == Action::Trash { Confirm::Trash } else { Confirm::Delete };
+                    self.mode = Mode::Confirm(kind);
+                }
+            }
+            Action::Create => {
+                self.line.clear();
+                self.mode = Mode::Create;
+            }
+            Action::Rename if !app.marks.is_empty() => self.start_bulk_rename(),
+            Action::Rename => {
+                if let Some(e) = app.hovered() {
+                    // Like yazi: cursor before the extension, ready to type.
+                    let name = e.name.clone();
+                    let stem_len = match name.rfind('.') {
+                        Some(i) if i > 0 && !e.is_dir => name[..i].chars().count(),
+                        _ => name.chars().count(),
+                    };
+                    self.line.set(&name, stem_len);
+                    self.mode = Mode::Rename;
+                }
+            }
+            Action::NewTab => app.new_tab(app.cwd.clone()),
+            Action::NextTab => match count {
+                Some(n) => app.switch_tab(n.saturating_sub(1)),
+                None => app.switch_tab((app.active_tab + 1) % app.tab_count()),
+            },
+            Action::PrevTab => {
+                let len = app.tab_count();
+                app.switch_tab((app.active_tab + len - step as usize % len) % len);
+            }
+            Action::CloseTab => {
+                if !app.close_tab() {
+                    app.message = Some("Last tab: press q to quit".into());
+                }
+            }
+            Action::PreviewDown => {
+                self.preview_scroll_to = Some(self.preview_offset + PREVIEW_STEP * n as f32);
+            }
+            Action::PreviewUp => {
+                self.preview_scroll_to = Some((self.preview_offset - PREVIEW_STEP * n as f32).max(0.0));
+            }
+            Action::ToggleHidden => app.toggle_hidden(),
+            Action::Reload => app.reload(),
+            Action::Help => self.show_help = true,
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Run(i) => {
+                if let Some(run) = self.keys.keymap().runs.get(i) {
+                    app.run_shell(run.cmd.clone(), run.desc.clone());
+                }
+            }
+        }
+
+        // A visual range only makes sense inside the folder it started in.
+        let moved = self.app.cwd != cwd_before || self.app.active_tab != tab_before;
+        if moved && matches!(self.mode, Mode::Visual { .. }) {
+            self.mode = Mode::Normal;
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// Keys while typing in a prompt (search, command, rename, create).
+    fn on_line_input(&mut self, ctx: &Context, token: &str) {
+        match token {
+            "<Esc>" => return self.cancel_line(),
+            // Backspace on an empty search/command line leaves it, like vim.
+            "<BS>" if self.line.is_empty() && matches!(self.mode, Mode::Search | Mode::Command) => {
+                return self.cancel_line();
+            }
+            "<CR>" => return self.submit_line(ctx),
+            t => {
+                self.line.handle(t);
+            }
+        }
+        // Incremental search: jump to the first match as you type.
+        if self.mode == Mode::Search {
+            let target = self.app.find(self.line.text(), self.search_origin, true);
+            self.app.select(target.unwrap_or(self.search_origin));
+            self.scroll_to_cursor = true;
+        }
+    }
+
+    fn submit_line(&mut self, ctx: &Context) {
+        let text = self.line.take();
+        let mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        match mode {
+            Mode::Search if !text.is_empty() => {
+                if self.app.find(&text, self.search_origin, true).is_none() {
+                    self.app.error = Some(format!("pattern not found: {text}"));
+                }
+                self.last_search = Some(text);
+            }
+            Mode::Command => self.exec_command(ctx, text.trim()),
+            Mode::Rename => self.app.rename(&text),
+            Mode::Create if !text.trim().is_empty() => self.app.create(&text),
+            _ => {}
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// `y` confirms a pending trash / delete; any other key cancels.
+    fn on_confirm(&mut self, kind: Confirm, token: &str) {
+        let targets = std::mem::take(&mut self.confirm_targets);
+        self.mode = Mode::Normal;
+        if matches!(token, "y" | "Y") {
+            match kind {
+                Confirm::Trash => self.app.trash(targets),
+                Confirm::Delete => self.app.delete(targets),
+            }
+        } else {
+            self.app.message = Some("Cancelled".into());
+        }
+    }
+
+    /// `r` with marked files: edit all their names at once. Uses the
+    /// configured editor (FM_EDITOR or `general.editor`), else a built-in one.
+    fn start_bulk_rename(&mut self) {
+        let old = self.app.targets();
+        let text = old
+            .iter()
+            .map(|p| crate::ops::display_rel(p, &self.app.cwd))
+            .collect::<Vec<_>>()
+            .join("\n");
+        match self.editor() {
+            Some(editor) => self.app.bulk_rename_external(old, text, editor),
+            None => {
+                self.bulk = Some(BulkEdit { old, original: text.clone(), text, focus: true });
+                self.mode = Mode::BulkRename;
+            }
+        }
+    }
+
+    fn finish_bulk(&mut self, apply: bool) {
+        self.mode = Mode::Normal;
+        if let Some(bulk) = self.bulk.take() {
+            if apply {
+                self.app.bulk_rename(&bulk.old, &bulk.text);
+                self.scroll_to_cursor = true;
+            } else {
+                self.app.message = Some("Bulk rename cancelled".into());
+            }
+        }
+    }
+
+    fn cancel_line(&mut self) {
+        if self.mode == Mode::Search {
+            self.app.select(self.search_origin);
+            self.scroll_to_cursor = true;
+        }
+        self.line.clear();
+        self.mode = Mode::Normal;
+    }
+
+    fn exec_command(&mut self, ctx: &Context, line: &str) {
+        let (cmd, arg) = line.split_once(' ').map_or((line, ""), |(c, a)| (c, a.trim()));
+        match cmd {
+            "" => {}
+            "q" | "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "cd" => {
+                let target = if arg.is_empty() { home() } else { self.expand_path(arg) };
+                self.app.cd_checked(target.canonicalize().unwrap_or(target));
+            }
+            "hidden" => self.app.toggle_hidden(),
+            "tabnew" | "tabe" => {
+                let dir = if arg.is_empty() { self.app.cwd.clone() } else { self.expand_path(arg) };
+                let dir = dir.canonicalize().unwrap_or(dir);
+                if dir.is_dir() {
+                    self.app.new_tab(dir);
+                } else {
+                    self.app.error = Some(format!("not a folder: {}", dir.display()));
+                }
+            }
+            "tabclose" | "tabc" => {
+                if !self.app.close_tab() {
+                    self.app.message = Some("Last tab: use :q to quit".into());
+                }
+            }
+            "help" | "h" => self.show_help = true,
+            "config" => self.open_config(),
+            "source" => self.reload_config(ctx),
+            _ if cmd.parse::<usize>().is_ok() => {
+                let n: usize = cmd.parse().unwrap_or(1);
+                self.app.select(n.saturating_sub(1).min(self.app.entries.len().saturating_sub(1)));
+            }
+            _ => self.app.error = Some(format!("unknown command: {cmd}")),
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// Expand `~` and resolve relative paths against the current folder.
+    fn expand_path(&self, arg: &str) -> PathBuf {
+        let p = if arg == "~" {
+            home()
+        } else if let Some(rest) = arg.strip_prefix("~/") {
+            home().join(rest)
+        } else {
+            PathBuf::from(arg)
+        };
+        if p.is_absolute() { p } else { self.app.cwd.join(p) }
+    }
+
+    // ---- mouse ---------------------------------------------------------
+
+    fn apply(&mut self, click: Click) {
+        match click {
+            Click::Select(i) => self.app.select(i),
+            Click::Enter => self.app.enter(),
+            Click::Reveal(p) => self.app.reveal(&p),
+            Click::Cd(p) => self.app.cd(p),
+            Click::Tab(i) => self.app.switch_tab(i),
+        }
+        if matches!(self.mode, Mode::Visual { .. }) {
+            self.mode = Mode::Normal;
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    // ---- panes ---------------------------------------------------------
+
+    fn path_bar(&self, ui: &mut Ui) -> Option<Click> {
+        let mut click = None;
+        ui.horizontal(|ui| {
+            // One clickable segment per ancestor: / › Users › me › ...
+            let ancestors: Vec<_> = self.app.cwd.ancestors().collect();
+            for (i, dir) in ancestors.iter().rev().enumerate() {
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "/".into());
+                if i > 0 {
+                    ui.label(RichText::new("›").weak());
+                }
+                let is_last = i == ancestors.len() - 1;
+                let text = if is_last { RichText::new(name).strong() } else { RichText::new(name) };
+                if ui.link(text).clicked() && !is_last {
+                    click = Some(Click::Cd(dir.to_path_buf()));
+                }
+            }
+
+            // Tab bar on the right, shown once there is more than one tab.
+            if self.app.tab_count() > 1 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let titles = self.app.tab_titles();
+                    for (i, title) in titles.iter().enumerate().rev() {
+                        let active = i == self.app.active_tab;
+                        let text = RichText::new(format!(" {} {title} ", i + 1)).monospace();
+                        let text = if active {
+                            text.strong().color(Color32::BLACK).background_color(self.colors.dir)
+                        } else {
+                            text.weak()
+                        };
+                        if ui.add(egui::Label::new(text).sense(Sense::click())).clicked() {
+                            click = Some(Click::Tab(i));
+                        }
+                    }
+                });
+            }
+        });
+        click
+    }
+
+    fn parent_pane(&self, ui: &mut Ui) -> Option<Click> {
+        let mut click = None;
+        ScrollArea::vertical().id_salt("parent").auto_shrink(false).show(ui, |ui| {
+            for (i, e) in self.app.parent_entries.iter().enumerate() {
+                let style = RowStyle {
+                    selected: i == self.app.parent_cursor,
+                    marked: self.app.is_marked(&e.path),
+                    ..Default::default()
+                };
+                let resp = entry_row(ui, e, style, &self.colors);
+                if style.selected && self.scroll_to_cursor {
+                    resp.scroll_to_me(Some(egui::Align::Center));
+                }
+                if resp.clicked() {
+                    click = Some(Click::Reveal(e.path.clone()));
+                }
+            }
+        });
+        click
+    }
+
+    fn current_pane(&self, ui: &mut Ui) -> Option<Click> {
+        if self.app.entries.is_empty() {
+            ui.centered_and_justified(|ui| ui.label(RichText::new("empty folder").weak().italics()));
+            return None;
+        }
+        let visual = match self.mode {
+            Mode::Visual { anchor } => Some((anchor.min(self.app.cursor), anchor.max(self.app.cursor))),
+            _ => None,
+        };
+        let clip = self.clipboard_set();
+        let mut click = None;
+        ScrollArea::vertical().id_salt("current").auto_shrink(false).show(ui, |ui| {
+            for (i, e) in self.app.entries.iter().enumerate() {
+                let in_visual = visual.is_some_and(|(a, b)| (a..=b).contains(&i));
+                let style = RowStyle {
+                    selected: i == self.app.cursor,
+                    active: true,
+                    marked: in_visual || self.app.is_marked(&e.path),
+                    show_size: true,
+                    clip: clip.as_ref().and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
+                };
+                let resp = entry_row(ui, e, style, &self.colors);
+                if style.selected && self.scroll_to_cursor {
+                    resp.scroll_to_me(None);
+                }
+                if resp.double_clicked() {
+                    click = Some(Click::Enter);
+                } else if resp.clicked() {
+                    click = Some(Click::Select(i));
+                }
+            }
+        });
+        click
+    }
+
+    /// Paths in the clipboard, and whether they were cut.
+    fn clipboard_set(&self) -> Option<(HashSet<&Path>, bool)> {
+        self.app.clipboard.as_ref().map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut))
+    }
+
+    fn preview_pane(&mut self, ui: &mut Ui) -> Option<Click> {
+        let preview = self.app.preview.clone();
+        if !matches!(*preview, Preview::Image { .. }) {
+            self.preview_texture = None; // free the GPU memory
+        }
+        self.preview_header(ui, &preview);
+
+        let mut click = None;
+        let salt = ("preview", self.app.preview_id);
+        let mut area = ScrollArea::both().id_salt(salt).auto_shrink(false);
+        if let Some(y) = self.preview_scroll_to.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        match &*preview {
+            Preview::Dir(entries) => {
+                let out = area.show(ui, |ui| {
+                    for e in entries {
+                        let style = RowStyle { marked: self.app.is_marked(&e.path), ..Default::default() };
+                        if entry_row(ui, e, style, &self.colors).clicked() {
+                            click = Some(Click::Reveal(e.path.clone()));
+                        }
+                    }
+                });
+                self.preview_offset = out.state.clamped_offset().y;
+            }
+            Preview::Text { lines, .. } if lines.is_empty() => {
+                ui.label(RichText::new("empty file").weak().italics());
+            }
+            Preview::Text { lines, .. } => {
+                let job = highlighted_job(ui, lines);
+                let out = area.show(ui, |ui| ui.add(egui::Label::new(job).extend()));
+                self.preview_offset = out.state.clamped_offset().y;
+            }
+            Preview::Hex(dump) => {
+                let out = area.show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(dump).monospace().size(12.0)).extend())
+                });
+                self.preview_offset = out.state.clamped_offset().y;
+            }
+            Preview::Image { width, height, rgba, .. } => {
+                let id = self.app.preview_id;
+                if self.preview_texture.as_ref().map(|(i, _)| *i) != Some(id) {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
+                    let tex = ui.ctx().load_texture("preview", img, egui::TextureOptions::LINEAR);
+                    self.preview_texture = Some((id, tex));
+                }
+                if let Some((_, tex)) = &self.preview_texture {
+                    // Fit inside the pane, never upscale beyond 1 image pixel per screen pixel.
+                    let size = egui::vec2(*width as f32, *height as f32) / ui.ctx().pixels_per_point();
+                    let avail = ui.available_size();
+                    let scale = (avail.x / size.x).min(avail.y / size.y).min(1.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size * scale)));
+                    });
+                }
+            }
+            Preview::Loading => {
+                // Only show a spinner if loading takes a noticeable time.
+                let id = self.app.preview_id;
+                let since = match self.loading_since {
+                    Some((i, t)) if i == id => t,
+                    _ => {
+                        let now = Instant::now();
+                        self.loading_since = Some((id, now));
+                        now
+                    }
+                };
+                if since.elapsed() > Duration::from_millis(150) {
+                    ui.centered_and_justified(|ui| ui.add(egui::Spinner::new()));
+                } else {
+                    ui.ctx().request_repaint_after(Duration::from_millis(150));
+                }
+            }
+            Preview::Error(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            Preview::Empty => {}
+        }
+        click
+    }
+
+    /// Name, size, date, permissions, and what kind of preview this is.
+    fn preview_header(&self, ui: &mut Ui, preview: &Preview) {
+        let (Some(e), Some(info)) = (self.app.hovered(), &self.app.info) else { return };
+        ui.add(egui::Label::new(RichText::new(&e.name).strong()).truncate());
+
+        let mut facts = Vec::new();
+        if let Some(size) = info.size {
+            facts.push(human_size(size));
+        }
+        match preview {
+            Preview::Dir(entries) => facts.push(format!("{} items", entries.len())),
+            Preview::Text { language: Some(lang), .. } => facts.push(lang.clone()),
+            Preview::Image { original: (w, h), source, .. } => {
+                facts.push(format!("{w}×{h}"));
+                if *source != "image" {
+                    facts.push(source.to_string());
+                }
+            }
+            Preview::Hex(_) => facts.push("binary".into()),
+            _ => {}
+        }
+        if let Some(m) = &info.modified {
+            facts.push(m.clone());
+        }
+        ui.label(RichText::new(facts.join("  ·  ")).weak());
+
+        let mut line = info.permissions.clone();
+        if let Some(target) = &info.link_target {
+            line.push_str(&format!("  → {target}"));
+        }
+        if let Preview::Text { truncated: true, .. } = preview {
+            line.push_str("  (showing the start)");
+        }
+        if !line.is_empty() {
+            ui.label(RichText::new(line).monospace().weak().size(11.5));
+        }
+        ui.separator();
+    }
+
+    /// Vim-like bottom line: mode badge, then either the file info, the
+    /// error message, or the `/` `:` input being typed.
+    fn status_bar(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let badge_color = match self.mode {
+                Mode::Normal => self.colors.dir,
+                Mode::Visual { .. } => self.colors.mark,
+                Mode::Search => Color32::from_rgb(120, 200, 120),
+                Mode::Command => Color32::from_rgb(190, 140, 240),
+                Mode::Rename | Mode::Create => self.colors.yank,
+                Mode::Confirm(_) => self.colors.cut,
+                Mode::BulkRename => self.colors.yank,
+            };
+            ui.label(
+                RichText::new(format!(" {} ", self.mode.label()))
+                    .monospace()
+                    .strong()
+                    .color(Color32::BLACK)
+                    .background_color(badge_color),
+            );
+
+            match self.mode {
+                m if m.is_prompt() => {
+                    let prefix = match m {
+                        Mode::Search => "/",
+                        Mode::Command => ":",
+                        Mode::Rename => "Rename: ",
+                        _ => "Create (end with / for a folder): ",
+                    };
+                    let (before, after) = self.line.split();
+                    ui.label(RichText::new(format!("{prefix}{before}▏{after}")).monospace());
+                }
+                Mode::Confirm(_) => {
+                    ui.label(RichText::new("y to confirm, any other key cancels").strong());
+                }
+                _ => {
+                    if let Some(err) = &self.app.error {
+                        ui.colored_label(ui.visuals().error_fg_color, err);
+                    } else if let Some(msg) = &self.app.message {
+                        ui.label(RichText::new(msg).color(self.colors.yank));
+                    } else if let Some(e) = self.app.hovered() {
+                        ui.label(RichText::new(&e.name).strong());
+                        if !e.is_dir {
+                            ui.label(RichText::new(human_size(e.size)).weak());
+                        }
+                    }
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let pos = if self.app.entries.is_empty() {
+                    "0/0".to_string()
+                } else {
+                    format!("{}/{}", self.app.cursor + 1, self.app.entries.len())
+                };
+                ui.label(RichText::new(pos).monospace());
+                if !self.app.marks.is_empty() {
+                    ui.label(RichText::new(format!("{} marked", self.app.marks.len())).color(self.colors.mark));
+                }
+                if let Some(cb) = &self.app.clipboard {
+                    let (text, color) = if cb.cut { ("cut", self.colors.cut) } else { ("yanked", self.colors.yank) };
+                    ui.label(RichText::new(format!("{} {text}", cb.paths.len())).color(color));
+                }
+                for label in self.app.task_labels() {
+                    ui.label(RichText::new(format!("{label}…")).weak());
+                    ui.add(egui::Spinner::new().size(12.0));
+                }
+                if self.app.show_hidden {
+                    ui.label(RichText::new("hidden").weak());
+                }
+                // Keys typed so far (vim's showcmd).
+                let pending = self.keys.display();
+                if !pending.is_empty() {
+                    ui.label(RichText::new(pending).monospace().strong());
+                }
+            });
+        });
+    }
+
+    /// After a prefix like `g`, list what can follow it.
+    fn which_key(&self, ctx: &Context) {
+        if !self.keys.has_pending_keys() {
+            return;
+        }
+        let options = self.keys.continuations();
+        egui::Area::new(egui::Id::unique("which_key"))
+            .anchor(Align2::RIGHT_BOTTOM, [-12.0, -36.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    egui::Grid::new("which_key_grid").spacing([16.0, 4.0]).show(ui, |ui| {
+                        for (keys, desc) in options {
+                            ui.label(RichText::new(keys).monospace().strong().color(self.colors.mark));
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+    }
+
+    /// Modal listing what `d` / `D` is about to remove.
+    fn confirm_dialog(&self, ctx: &Context) {
+        let Mode::Confirm(kind) = self.mode else { return };
+        let n = self.confirm_targets.len();
+        let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+        let (title, color) = match kind {
+            Confirm::Trash => (format!("Move {what} to Trash?"), self.colors.mark),
+            Confirm::Delete => (format!("Permanently delete {what}?"), self.colors.cut),
+        };
+        egui::Window::new(RichText::new(title).strong().color(color))
+            .id(egui::Id::unique("confirm"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                for p in self.confirm_targets.iter().take(10) {
+                    let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+                    ui.label(RichText::new(name).monospace());
+                }
+                if n > 10 {
+                    ui.label(RichText::new(format!("…and {} more", n - 10)).weak());
+                }
+                if kind == Confirm::Delete {
+                    ui.add_space(6.0);
+                    ui.colored_label(self.colors.cut, "This cannot be undone.");
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new("y  confirm      n / Esc  cancel").monospace().weak());
+            });
+    }
+
+    /// Built-in bulk-rename editor: old names on the left, editable new
+    /// names on the right, one per line.
+    fn bulk_dialog(&mut self, ctx: &Context) {
+        let Some(bulk) = &mut self.bulk else { return };
+        let max_h = ctx.content_rect().height() - 200.0;
+        let mut finish = None;
+        egui::Window::new(format!("Rename {} items", bulk.old.len()))
+            .id(egui::Id::unique("bulk_rename"))
+            .collapsible(false)
+            .resizable(true)
+            .default_width(720.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Edit names on the right, one per line. Keep the line count the same.").weak(),
+                );
+                ui.add_space(6.0);
+                ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.add_space(4.0); // line up with the text box's inner margin
+                            ui.add(egui::Label::new(RichText::new(&bulk.original).monospace().weak()).extend());
+                        });
+                        ui.add_space(8.0);
+                        let edit = egui::TextEdit::multiline(&mut bulk.text)
+                            .code_editor()
+                            .desired_rows(bulk.old.len().max(1))
+                            .desired_width(f32::INFINITY);
+                        let resp = ui.add(edit);
+                        if bulk.focus {
+                            resp.request_focus();
+                            bulk.focus = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Apply  (Ctrl-S / ⌘S)").clicked() {
+                        finish = Some(true);
+                    }
+                    if ui.button("Cancel  (Esc)").clicked() {
+                        finish = Some(false);
+                    }
+                    ui.label(RichText::new("Tip: set general.editor in :config to use your own editor.").weak());
+                });
+            });
+        if let Some(apply) = finish {
+            self.finish_bulk(apply);
+        }
+    }
+
+    fn help(&self, ctx: &Context) {
+        if !self.show_help {
+            return;
+        }
+        let max_h = ctx.content_rect().height() - 120.0;
+        egui::Window::new("Keyboard shortcuts")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                    egui::Grid::new("help_grid").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
+                        for b in &self.keys.keymap().bindings {
+                            if b.keys.is_empty() {
+                                ui.label(RichText::new("(unbound)").monospace().weak());
+                            } else {
+                                ui.label(RichText::new(b.keys.join("  ")).monospace().color(self.colors.mark));
+                            }
+                            ui.label(&b.desc);
+                            ui.end_row();
+                        }
+                        ui.end_row();
+                        for (cmd, desc) in [
+                            (":cd <path>", "change folder (~ and relative paths work)"),
+                            (":<N>", "go to line N"),
+                            (":hidden", "toggle hidden files"),
+                            (":tabnew [path]", "open a tab (here or at path)"),
+                            (":tabclose", "close tab"),
+                            (":config", "edit the config file"),
+                            (":source", "reload the config file"),
+                            (":q", "quit"),
+                        ] {
+                            ui.label(RichText::new(cmd).monospace().color(self.colors.mark));
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Counts work like vim: 5j, 10G, 3gg.  Esc or ? closes.").weak());
+                    ui.label(
+                        RichText::new("In prompts: ←/→, C-a/C-e home/end, C-w delete word, C-u clear to start.")
+                            .weak(),
+                    );
+                    ui.label(RichText::new(format!("Config: {}", tilde(&config::path()))).weak());
+                    if !self.config_warnings.is_empty() {
+                        ui.add_space(8.0);
+                        ui.colored_label(self.colors.cut, "Config problems:");
+                        for w in &self.config_warnings {
+                            ui.label(RichText::new(format!("• {w}")).color(self.colors.cut));
+                        }
+                    }
+                });
+            });
+    }
+}
+
+/// Turn this frame's input events into key tokens: printable characters
+/// come from Text events (so `G`, `?`, `:` respect the keyboard layout),
+/// everything else from Key events.
+fn key_tokens(ctx: &Context) -> Vec<String> {
+    ctx.input(|i| {
+        let mut out = Vec::new();
+        for ev in &i.events {
+            match ev {
+                egui::Event::Text(t) => {
+                    out.extend(t.chars().map(|c| if c == ' ' { "<Space>".into() } else { c.to_string() }));
+                }
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    out.extend(special_key(*key, *modifiers));
+                }
+                _ => {}
+            }
+        }
+        out
+    })
+}
+
+fn special_key(key: Key, m: Modifiers) -> Option<String> {
+    let name = key.name();
+    if name.len() == 1 && name.chars().all(|c| c.is_ascii_alphabetic()) && !m.alt {
+        if m.ctrl {
+            return Some(format!("<C-{}>", name.to_ascii_lowercase()));
+        }
+        if m.mac_cmd {
+            return Some(format!("<D-{}>", name.to_ascii_lowercase()));
+        }
+    }
+    let name = match key {
+        Key::Escape => "<Esc>",
+        Key::Enter => "<CR>",
+        Key::Backspace => "<BS>",
+        Key::Tab => "<Tab>",
+        Key::Delete => "<Del>",
+        Key::ArrowUp => "<Up>",
+        Key::ArrowDown => "<Down>",
+        Key::ArrowLeft => "<Left>",
+        Key::ArrowRight => "<Right>",
+        Key::PageUp => "<PageUp>",
+        Key::PageDown => "<PageDown>",
+        Key::Home => "<Home>",
+        Key::End => "<End>",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+/// Syntax-highlighted lines (or plain ones) with a dim line-number gutter.
+fn highlighted_job(ui: &Ui, lines: &[Vec<crate::preview::Span>]) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let font = FontId::monospace(12.5);
+    let normal = ui.visuals().text_color();
+    let gutter = ui.visuals().weak_text_color().gamma_multiply(0.6);
+    let width = lines.len().to_string().len();
+    let mut job = LayoutJob::default();
+    for (i, line) in lines.iter().enumerate() {
+        job.append(&format!("{:>width$}  ", i + 1), 0.0, TextFormat::simple(font.clone(), gutter));
+        for span in line {
+            let color = span.color.map_or(normal, |[r, g, b]| Color32::from_rgb(r, g, b));
+            job.append(&span.text, 0.0, TextFormat::simple(font.clone(), color));
+        }
+        job.append("\n", 0.0, TextFormat::simple(font.clone(), normal));
+    }
+    job
+}
+
+fn config_stamp() -> Option<SystemTime> {
+    std::fs::metadata(config::path()).and_then(|m| m.modified()).ok()
+}
+
+/// `/Users/me/x` → `~/x`, for display.
+fn tilde(p: &Path) -> String {
+    let s = p.display().to_string();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+#[derive(Default, Clone, Copy)]
+struct RowStyle {
+    /// Row is under the cursor.
+    selected: bool,
+    /// Row is in the focused (middle) pane.
+    active: bool,
+    marked: bool,
+    show_size: bool,
+    /// In the clipboard: Some(false) = yanked, Some(true) = cut.
+    clip: Option<bool>,
+}
+
+/// One full-width, clickable row for a file or folder.
+fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    if style.selected {
+        let fill = if style.active { visuals.selection.bg_fill } else { visuals.widgets.inactive.bg_fill };
+        painter.rect_filled(rect, 4.0, fill);
+    } else if style.marked {
+        painter.rect_filled(rect, 4.0, colors.mark.gamma_multiply(0.18));
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let bar_color = if style.marked {
+        Some(colors.mark)
+    } else {
+        style.clip.map(|cut| if cut { colors.cut } else { colors.yank })
+    };
+    if let Some(c) = bar_color {
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+        painter.rect_filled(bar, 1.0, c);
+    }
+
+    let mut color = if style.marked && !style.selected {
+        colors.mark
+    } else if e.is_dir {
+        colors.dir
+    } else if e.is_symlink {
+        colors.link
+    } else {
+        visuals.text_color()
+    };
+    if style.selected && style.active {
+        color = visuals.selection.stroke.color;
+    } else if e.is_hidden() || style.clip == Some(true) {
+        color = color.gamma_multiply(0.55);
+    }
+
+    let icon = if e.is_dir { "📁" } else { "📄" };
+    let font = FontId::proportional(14.0);
+    painter.text(
+        rect.left_center() + egui::vec2(8.0, 0.0),
+        Align2::LEFT_CENTER,
+        format!("{icon}  {}", e.name),
+        font.clone(),
+        color,
+    );
+    if style.show_size && !e.is_dir {
+        painter.text(
+            rect.right_center() - egui::vec2(8.0, 0.0),
+            Align2::RIGHT_CENTER,
+            human_size(e.size),
+            font,
+            visuals.weak_text_color(),
+        );
+    }
+    resp
+}
+
+impl eframe::App for Gui {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Keyboard-first: never let egui widgets hold focus, otherwise
+        // Space/Enter would "click" a focused widget instead of reaching us.
+        // (The bulk-rename editor is the one exception: it needs typing focus.)
+        if self.mode != Mode::BulkRename {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        if self.app.poll_tasks() {
+            self.scroll_to_cursor = true;
+        }
+        self.app.poll_previews();
+        self.watch_config(&ctx);
+        // Wake once a second even when idle, so a saved config applies
+        // while your editor is still in front.
+        ctx.request_repaint_after(Duration::from_secs(1));
+        if self.app.has_tasks() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.handle_keys(&ctx);
+
+        let mut clicks = Vec::new();
+        let width = ui.available_width();
+
+        egui::Panel::top("path_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            clicks.extend(self.path_bar(ui));
+            ui.add_space(2.0);
+        });
+        egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+        // Same 1:4:3 proportions yazi uses by default; panes are resizable.
+        egui::Panel::left("parent")
+            .resizable(true)
+            .default_size(width * self.ratios[0] / self.ratios.iter().sum::<f32>())
+            .show(ui, |ui| clicks.extend(self.parent_pane(ui)));
+        egui::Panel::right("preview")
+            .resizable(true)
+            .default_size(width * self.ratios[2] / self.ratios.iter().sum::<f32>())
+            .show(ui, |ui| clicks.extend(self.preview_pane(ui)));
+        let mut rows = self.page_rows;
+        egui::CentralPanel::default().show(ui, |ui| {
+            rows = (ui.available_height() / ROW_HEIGHT) as usize;
+            clicks.extend(self.current_pane(ui));
+        });
+        self.page_rows = rows;
+
+        self.which_key(&ctx);
+        self.confirm_dialog(&ctx);
+        self.bulk_dialog(&ctx);
+        self.help(&ctx);
+
+        self.scroll_to_cursor = false;
+        for c in clicks {
+            self.apply(c);
+        }
+    }
+}
