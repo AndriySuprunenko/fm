@@ -20,10 +20,20 @@ use config::Decorations;
 use gui::Gui;
 
 fn main() -> Result<()> {
-    let start = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or(std::env::current_dir()?);
+    let as_app = launched_as_app();
+    if as_app {
+        import_login_path();
+    }
+    // Old macOS versions pass a "-psn_…" argument to apps opened from Finder.
+    let arg = std::env::args().skip(1).find(|a| !a.starts_with("-psn_"));
+    let cwd = std::env::current_dir().ok();
+    let start = match (arg, cwd) {
+        (Some(a), _) => PathBuf::from(a),
+        // Opened from Finder, the Dock or Spotlight, the working folder is
+        // "/", which is not a useful place to start.
+        (None, Some(c)) if !(as_app && c == std::path::Path::new("/")) => c,
+        _ => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")),
+    };
     let start = start.canonicalize()?;
 
     let (cfg, _) = config::load(); // warnings are shown once the window is up
@@ -50,4 +60,53 @@ fn main() -> Result<()> {
         Box::new(move |cc| Ok(Box::new(Gui::new(App::new(start), cc.egui_ctx.clone())))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Running from inside `fm.app` (Finder, Dock, Spotlight, `open -a fm`)?
+fn launched_as_app() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+/// Apps started by macOS get a minimal PATH (`/usr/bin:/bin:…`), so commands
+/// from the config like `kitty`, `code` or `nvim` would not be found. Ask the
+/// user's shell for the PATH a terminal would have, and use that.
+fn import_login_path() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const MARK: &str = "__FM_PATH__";
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // -i -l: read the same startup files as a terminal (PATH is often set in
+    // ~/.zshrc). The markers skip anything those files print.
+    let script = format!("printf '{MARK}%s{MARK}' \"$PATH\"");
+    let Ok(mut child) = Command::new(&shell)
+        .args(["-ilc", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    // A slow or stuck shell config must not keep fm from starting.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                return;
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    if let Some(path) = out.split(MARK).nth(1).filter(|p| !p.is_empty()) {
+        // SAFETY: called at the very start of main, before any other thread exists.
+        unsafe { std::env::set_var("PATH", path) };
+    }
 }
