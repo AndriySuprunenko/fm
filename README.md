@@ -1,4 +1,6 @@
-# fm
+<p align="center"><img src="assets/icon.png" width="128" alt="fm icon"></p>
+
+<h1 align="center">fm</h1>
 
 A keyboard-first GUI file manager written in Rust, with vim keys and a
 [yazi](https://github.com/sxyazi/yazi)-style three-pane layout. It is a
@@ -7,12 +9,7 @@ not a terminal app. You never need the mouse, but it still works.
 
 📖 **Documentation: [the wiki](https://github.com/AndriySuprunenko/fm/wiki)**
 
-```
-┌ / › Users › me › projects › fm ───────────────────────────────────────┐
-│ parent      │ current folder                  │ preview               │
-│             │                                 │                       │
-└ NORMAL  main.rs  1.2K ──────────────────────────────────────── 3/12 ──┘
-```
+![fm: parent folder, current folder and a syntax-highlighted preview](docs/screenshots/main.png)
 
 ## Features
 
@@ -41,6 +38,17 @@ not a terminal app. You never need the mouse, but it still works.
   zoom, and bind shell commands to keys. Changes apply as soon as you save.
 - **Tiling-friendly:** hide the title bar (or all window decorations), and the
   panes keep their proportions when a tiling window manager resizes the window.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Fuzzy find](docs/screenshots/find.png) | ![Jump to a recent folder](docs/screenshots/jump.png) |
+| **Fuzzy find (`z`):** matched letters are highlighted | **Jump (`Z`):** recent folders ranked by frecency |
+| ![Bookmarks](docs/screenshots/marks.png) | ![Visual mode selection](docs/screenshots/select.png) |
+| **Bookmarks (`'`):** folder plus the file under the cursor | **Visual mode (`v`):** select a range, then yank or cut |
+| ![Image preview](docs/screenshots/image.png) | |
+| **Image preview** | |
 
 ## Install
 
