@@ -27,11 +27,16 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-pub fn db_path() -> Option<PathBuf> {
+/// `$XDG_DATA_HOME/fm`, default `~/.local/share/fm`: where fm keeps state.
+pub fn data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("fm").join("dirs.tsv"))
+    Some(base.join("fm"))
+}
+
+pub fn db_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("dirs.tsv"))
 }
 
 impl JumpDb {

@@ -277,6 +277,7 @@ impl Gui {
             m if m.is_prompt() => self.on_line_input(ctx, token),
             Mode::Confirm(kind) => self.on_confirm(kind, token),
             Mode::Finder => self.on_finder_key(token),
+            Mode::Mark { set } => self.on_mark_key(set, token),
             // The text box gets the keys itself; we only watch for apply/cancel.
             Mode::BulkRename => match token {
                 "<Esc>" => self.finish_bulk(false),
@@ -437,6 +438,9 @@ impl Gui {
             Action::Reload => app.reload(),
             Action::Help => self.show_help = true,
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::SetMark => self.mode = Mode::Mark { set: true },
+            Action::GoToMark => self.mode = Mode::Mark { set: false },
+            Action::CancelTasks => app.cancel_tasks(),
             Action::Find => {
                 let title = format!("Find in {}", tilde(&app.cwd));
                 let finder = Finder::files(title, app.cwd.clone(), app.show_hidden);
@@ -508,6 +512,56 @@ impl Gui {
             _ => {}
         }
         self.scroll_to_cursor = true;
+    }
+
+    // ---- bookmarks -------------------------------------------------------
+
+    /// The key after `m` or `'`.
+    fn on_mark_key(&mut self, set: bool, token: &str) {
+        self.mode = Mode::Normal;
+        let mut chars = token.chars();
+        match (chars.next(), chars.next()) {
+            _ if token == "<Esc>" => {}
+            (Some('\''), None) if !set => self.app.back(), // '' jumps back, like vim
+            (Some(c), None) if set => self.app.set_bookmark(c),
+            (Some(c), None) => self.app.goto_bookmark(c),
+            _ => self.app.error = Some(format!("not a bookmark key: {token}")),
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// While waiting for the key, list the bookmarks (like which-key).
+    fn marks_popup(&self, ctx: &Context) {
+        let Mode::Mark { set } = self.mode else { return };
+        egui::Area::new(egui::Id::unique("marks"))
+            .anchor(Align2::RIGHT_BOTTOM, [-12.0, -36.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let title = if set { "Set bookmark (existing ones are replaced)" } else { "Go to bookmark" };
+                    ui.label(RichText::new(title).strong());
+                    if self.app.bookmarks.is_empty() {
+                        ui.label(RichText::new("no bookmarks yet: m then a letter sets one").weak());
+                    }
+                    egui::Grid::new("marks_grid").spacing([16.0, 4.0]).show(ui, |ui| {
+                        if !set {
+                            ui.label(RichText::new("'").monospace().strong().color(self.colors.mark));
+                            ui.label(RichText::new("back to previous folder").weak());
+                            ui.end_row();
+                        }
+                        for (c, mark) in self.app.bookmarks.iter() {
+                            ui.label(RichText::new(c.to_string()).monospace().strong().color(self.colors.mark));
+                            let name = mark.hovered.as_ref().and_then(|h| h.file_name()).map(|n| n.to_string_lossy());
+                            let mut text = tilde(&mark.dir);
+                            if let Some(n) = name {
+                                text.push_str(&format!("  ›  {n}"));
+                            }
+                            let color = if mark.dir.is_dir() { self.colors.dir } else { ui.visuals().weak_text_color() };
+                            ui.label(RichText::new(text).monospace().color(color));
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
     }
 
     // ---- fuzzy finder ----------------------------------------------------
@@ -711,6 +765,19 @@ impl Gui {
                 }
             }
             "help" | "h" => self.show_help = true,
+            "marks" => self.mode = Mode::Mark { set: false },
+            "delmarks!" | "delm!" => {
+                let all: Vec<char> = self.app.bookmarks.iter().map(|(c, _)| c).collect();
+                self.app.delete_bookmarks(&all);
+            }
+            "delmarks" | "delm" => {
+                let keys: Vec<char> = arg.chars().filter(|c| !c.is_whitespace()).collect();
+                if keys.is_empty() {
+                    self.app.error = Some("usage: :delmarks a b c   (or :delmarks! for all)".into());
+                } else {
+                    self.app.delete_bookmarks(&keys);
+                }
+            }
             "config" => self.open_config(),
             "source" => self.reload_config(ctx),
             _ if cmd.parse::<usize>().is_ok() => {
@@ -988,6 +1055,7 @@ impl Gui {
                 Mode::Confirm(_) => self.colors.cut,
                 Mode::BulkRename => self.colors.yank,
                 Mode::Finder => Color32::from_rgb(120, 200, 120),
+                Mode::Mark { .. } => self.colors.mark,
             };
             ui.label(
                 RichText::new(format!(" {} ", self.mode.label()))
@@ -1013,6 +1081,10 @@ impl Gui {
                 }
                 Mode::Finder => {
                     ui.label(RichText::new("↑↓ / C-n C-p  move    Enter  go    Esc  close").weak());
+                }
+                Mode::Mark { set } => {
+                    let text = if set { "press a letter to bookmark this place" } else { "press a bookmark letter, ' to go back" };
+                    ui.label(RichText::new(format!("{text}    Esc  cancel")).weak());
                 }
                 _ => {
                     if let Some(err) = &self.app.error {
@@ -1042,9 +1114,31 @@ impl Gui {
                     let (text, color) = if cb.cut { ("cut", self.colors.cut) } else { ("yanked", self.colors.yank) };
                     ui.label(RichText::new(format!("{} {text}", cb.paths.len())).color(color));
                 }
-                for label in self.app.task_labels() {
+                // Right-to-left layout: items appear in reverse order.
+                for task in self.app.task_infos() {
+                    match task.bytes {
+                        Some((done, total, rate)) if total > 0 => {
+                            let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                            let mut text = format!("{} / {}", human_size(done), human_size(total));
+                            if rate > 0.0 && done < total {
+                                let eta = (total - done) as f64 / rate;
+                                text.push_str(&format!("  ·  {}/s  ·  {}", human_size(rate as u64), short_duration(eta)));
+                            }
+                            ui.label(RichText::new(text).monospace().weak());
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .desired_width(140.0)
+                                    .desired_height(12.0)
+                                    .fill(self.colors.yank)
+                                    .text(RichText::new(format!("{:.0}%", frac * 100.0)).size(10.0)),
+                            );
+                        }
+                        _ => {
+                            ui.add(egui::Spinner::new().size(12.0));
+                        }
+                    }
+                    let label = if task.cancelling { "Cancelling" } else { task.label };
                     ui.label(RichText::new(format!("{label}…")).weak());
-                    ui.add(egui::Spinner::new().size(12.0));
                 }
                 if self.app.show_hidden {
                     ui.label(RichText::new("hidden").weak());
@@ -1291,6 +1385,16 @@ fn config_stamp() -> Option<SystemTime> {
     std::fs::metadata(config::path()).and_then(|m| m.modified()).ok()
 }
 
+/// Seconds left, as "40s", "3m 05s" or "1h 12m".
+fn short_duration(secs: f64) -> String {
+    let s = secs.round() as u64;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 /// `/Users/me/x` → `~/x`, for display.
 fn tilde(p: &Path) -> String {
     let s = p.display().to_string();
@@ -1442,6 +1546,7 @@ impl eframe::App for Gui {
         self.confirm_dialog(&ctx);
         self.bulk_dialog(&ctx);
         self.finder_popup(&ctx);
+        self.marks_popup(&ctx);
         self.help(&ctx);
 
         self.scroll_to_cursor = false;

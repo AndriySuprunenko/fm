@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
+use crate::bookmarks::{self, Bookmark, Bookmarks};
 use crate::fs::{self, Entry};
 use crate::jump::JumpDb;
 use crate::ops;
@@ -45,6 +46,17 @@ struct TaskDone {
 struct Task {
     label: String,
     rx: Receiver<TaskDone>,
+    /// Copies and moves report progress and can be cancelled.
+    progress: Option<Arc<ops::Progress>>,
+    started: Instant,
+}
+
+/// What the status bar shows for a running task.
+pub struct TaskInfo<'a> {
+    pub label: &'a str,
+    /// (bytes done, bytes total, bytes per second), for copies and moves.
+    pub bytes: Option<(u64, u64, f64)>,
+    pub cancelling: bool,
 }
 
 /// Saved state of a tab that is not on screen. The active tab's state
@@ -86,6 +98,8 @@ pub struct App {
     pub active_tab: usize,
     /// Visited folders, for `Z`.
     pub jumps: JumpDb,
+    /// `m` / `'` marks.
+    pub bookmarks: Bookmarks,
 }
 
 const PREVIEW_CACHE_SIZE: usize = 64;
@@ -115,6 +129,7 @@ impl App {
             tabs: vec![TabSlot::default()],
             active_tab: 0,
             jumps: JumpDb::load(),
+            bookmarks: Bookmarks::load(),
         };
         app.jumps.visit(&app.cwd);
         app.reload();
@@ -304,6 +319,51 @@ impl App {
         }
     }
 
+    /// `m <key>`: remember this folder and the hovered entry.
+    pub fn set_bookmark(&mut self, key: char) {
+        if !bookmarks::valid_key(key) {
+            self.error = Some(format!("bookmark names are letters or digits, not {key:?}"));
+            return;
+        }
+        let mark = Bookmark { dir: self.cwd.clone(), hovered: self.hovered().map(|e| e.path.clone()) };
+        match self.bookmarks.set(key, mark) {
+            Ok(()) => self.message = Some(format!("Bookmark '{key} set")),
+            Err(e) => self.error = Some(format!("cannot save bookmarks: {e}")),
+        }
+    }
+
+    /// `' <key>`: go to a bookmark, with the cursor where it was.
+    pub fn goto_bookmark(&mut self, key: char) {
+        let Some(mark) = self.bookmarks.get(key).cloned() else {
+            self.error = Some(format!("no bookmark '{key} (set one with m{key})"));
+            return;
+        };
+        if !mark.dir.is_dir() {
+            self.error = Some(format!("bookmark '{key}: {} no longer exists", mark.dir.display()));
+            return;
+        }
+        self.cd(mark.dir);
+        if let Some(h) = mark.hovered {
+            self.select_path(&h);
+        }
+    }
+
+    /// `:delmarks a b` or `:delmarks!` (all).
+    pub fn delete_bookmarks(&mut self, keys: &[char]) {
+        let mut removed = 0;
+        for &k in keys {
+            match self.bookmarks.remove(k) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    self.error = Some(format!("cannot save bookmarks: {e}"));
+                    return;
+                }
+            }
+        }
+        self.message = Some(format!("Deleted {removed} bookmark{}", if removed == 1 { "" } else { "s" }));
+    }
+
     /// `l` / Enter / double-click: open the hovered entry.
     /// Directories are entered; files open in the system's default app.
     pub fn enter(&mut self) {
@@ -484,10 +544,14 @@ impl App {
         let dest = self.cwd.clone();
         let n = cb.paths.len();
         let label = format!("{} {}", if cb.cut { "Moving" } else { "Copying" }, plural(n));
-        self.spawn(label, move || {
-            let r = ops::paste(&cb.paths, &dest, cb.cut, overwrite);
+        let progress = Arc::new(ops::Progress::default());
+        let shared = progress.clone();
+        self.spawn_task(label, Some(progress), move || {
+            let r = ops::paste(&cb.paths, &dest, cb.cut, overwrite, &shared);
+            let verb = if cb.cut { "Moved" } else { "Copied" };
+            let stopped = if r.cancelled { " before you cancelled" } else { "" };
             TaskDone {
-                summary: format!("{} {}", if cb.cut { "Moved" } else { "Copied" }, plural(r.done.len())),
+                summary: format!("{verb} {}{stopped}", plural(r.done.len())),
                 select: r.done.first().cloned(),
                 errors: r.errors,
             }
@@ -661,15 +725,45 @@ impl App {
     // ---- background tasks ----------------------------------------------
 
     fn spawn(&mut self, label: String, job: impl FnOnce() -> TaskDone + Send + 'static) {
+        self.spawn_task(label, None, job);
+    }
+
+    fn spawn_task(
+        &mut self,
+        label: String,
+        progress: Option<Arc<ops::Progress>>,
+        job: impl FnOnce() -> TaskDone + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(job());
         });
-        self.tasks.push(Task { label, rx });
+        self.tasks.push(Task { label, rx, progress, started: Instant::now() });
     }
 
-    pub fn task_labels(&self) -> impl Iterator<Item = &str> {
-        self.tasks.iter().map(|t| t.label.as_str())
+    pub fn task_infos(&self) -> impl Iterator<Item = TaskInfo<'_>> {
+        self.tasks.iter().map(|t| {
+            let bytes = t.progress.as_ref().map(|p| {
+                let (done, total) = p.bytes();
+                let secs = t.started.elapsed().as_secs_f64();
+                (done, total, if secs > 0.0 { done as f64 / secs } else { 0.0 })
+            });
+            let cancelling = t.progress.as_ref().is_some_and(|p| p.is_cancelled());
+            TaskInfo { label: &t.label, bytes, cancelling }
+        })
+    }
+
+    /// `<C-c>`: stop running copies and moves. What is already done stays;
+    /// a half-copied item is removed.
+    pub fn cancel_tasks(&mut self) {
+        let mut n = 0;
+        for p in self.tasks.iter().filter_map(|t| t.progress.as_ref()) {
+            p.cancel();
+            n += 1;
+        }
+        if n == 0 {
+            self.message = Some("nothing to cancel".into());
+        }
     }
 
     pub fn has_tasks(&self) -> bool {

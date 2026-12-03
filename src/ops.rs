@@ -4,8 +4,88 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Shared between a copy/move worker and the UI: bytes done out of the
+/// total, and a cancel flag the worker checks between chunks.
+#[derive(Debug, Default)]
+pub struct Progress {
+    total: AtomicU64,
+    done: AtomicU64,
+    cancel: AtomicBool,
+}
+
+impl Progress {
+    fn add(&self, bytes: u64) {
+        self.done.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// (bytes done, bytes total).
+    pub fn bytes(&self) -> (u64, u64) {
+        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.is_cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")) } else { Ok(()) }
+    }
+}
+
+/// Files at least this big are copied in chunks so progress moves smoothly;
+/// smaller ones use the OS copy (which can clone instantly on APFS).
+const CHUNKED_COPY_MIN: u64 = 8 << 20;
+
+/// Total size of the files in a tree (symlinks count as 0).
+pub fn tree_size(p: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(p) else { return 0 };
+    if meta.is_dir() {
+        fs::read_dir(p).map_or(0, |rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
+    } else if meta.is_file() {
+        meta.len()
+    } else {
+        0
+    }
+}
+
+fn copy_file(src: &Path, dst: &Path, meta: &fs::Metadata, progress: &Progress) -> io::Result<()> {
+    if meta.len() < CHUNKED_COPY_MIN {
+        fs::copy(src, dst)?;
+        progress.add(meta.len());
+        return Ok(());
+    }
+    let result = (|| {
+        let mut r = fs::File::open(src)?;
+        let mut w = fs::File::create(dst)?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            progress.check()?;
+            let n = r.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            w.write_all(&buf[..n])?;
+            progress.add(n as u64);
+        }
+        w.set_permissions(meta.permissions())?;
+        if let Ok(t) = meta.modified() {
+            let _ = w.set_modified(t);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(dst); // don't leave half a file behind
+    }
+    result
+}
 
 /// True if something (file, dir, or even a dangling symlink) is at `p`.
 fn exists(p: &Path) -> bool {
@@ -31,7 +111,13 @@ pub fn unique_dest(dir: &Path, name: &OsStr) -> PathBuf {
 }
 
 /// Copy a file, symlink (as a link), or whole directory tree.
+#[cfg(test)]
 pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    copy_tree(src, dst, &Progress::default())
+}
+
+fn copy_tree(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
+    progress.check()?;
     let meta = fs::symlink_metadata(src)?;
     let ft = meta.file_type();
     if ft.is_symlink() {
@@ -43,12 +129,12 @@ pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         fs::create_dir(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
-            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &dst.join(entry.file_name()), progress)?;
         }
         // Set permissions last, in case the source dir is read-only.
         fs::set_permissions(dst, meta.permissions())?;
     } else {
-        fs::copy(src, dst)?;
+        copy_file(src, dst, &meta, progress)?;
     }
     Ok(())
 }
@@ -63,13 +149,23 @@ pub fn remove_path(p: &Path) -> io::Result<()> {
 }
 
 /// Move via rename; across filesystems fall back to copy + delete.
-pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
+/// `size` is the tree's size, credited at once when a rename is enough.
+fn move_path(src: &Path, dst: &Path, size: u64, progress: &Progress) -> io::Result<()> {
     match fs::rename(src, dst) {
+        Ok(()) => {
+            progress.add(size);
+            Ok(())
+        }
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            copy_recursive(src, dst)?;
+            if let Err(e) = copy_tree(src, dst, progress) {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    let _ = remove_path(dst); // the source is still complete
+                }
+                return Err(e);
+            }
             remove_path(src)
         }
-        other => other,
+        Err(e) => Err(e),
     }
 }
 
@@ -78,6 +174,8 @@ pub struct Report {
     /// Paths that now exist as a result of the operation.
     pub done: Vec<PathBuf>,
     pub errors: Vec<String>,
+    /// Stopped early by the user.
+    pub cancelled: bool,
 }
 
 fn display_name(p: &Path) -> String {
@@ -87,9 +185,15 @@ fn display_name(p: &Path) -> String {
 /// Copy or move `srcs` into `dest_dir`. Name clashes get a `_1` suffix,
 /// unless `overwrite` is set, in which case the existing item goes to the
 /// trash first.
-pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool) -> Report {
+pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, progress: &Progress) -> Report {
     let mut report = Report::default();
-    for src in srcs {
+    let sizes: Vec<u64> = srcs.iter().map(|s| tree_size(s)).collect();
+    progress.total.store(sizes.iter().sum(), Ordering::Relaxed);
+    for (src, &size) in srcs.iter().zip(&sizes) {
+        if progress.is_cancelled() {
+            report.cancelled = true;
+            break;
+        }
         let Some(name) = src.file_name() else {
             report.errors.push(format!("cannot paste {}", src.display()));
             continue;
@@ -99,6 +203,7 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool) -> R
             continue;
         }
         if cut && src.parent() == Some(dest_dir) {
+            progress.add(size);
             continue; // moving into the same folder: nothing to do
         }
         let dst = if overwrite {
@@ -116,9 +221,21 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool) -> R
         } else {
             unique_dest(dest_dir, name)
         };
-        let result = if cut { move_path(src, &dst) } else { copy_recursive(src, &dst) };
+        let result = if cut {
+            move_path(src, &dst, size, progress)
+        } else {
+            copy_tree(src, &dst, progress).inspect_err(|e| {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    let _ = remove_path(&dst); // drop a partial copy
+                }
+            })
+        };
         match result {
             Ok(()) => report.done.push(dst),
+            Err(_) if progress.is_cancelled() => {
+                report.cancelled = true;
+                break;
+            }
             Err(e) => report.errors.push(format!("{}: {e}", display_name(src))),
         }
     }
@@ -332,18 +449,63 @@ mod tests {
         let dest = t.0.join("dest");
         fs::create_dir(&dest).unwrap();
 
-        let r = paste(&[src.clone()], &dest, false, false);
+        let r = paste(&[src.clone()], &dest, false, false, &Progress::default());
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(fs::read_to_string(dest.join("src/sub/f.txt")).unwrap(), "hello");
 
         // Copying again auto-renames.
-        let r = paste(&[src.clone()], &dest, false, false);
+        let r = paste(&[src.clone()], &dest, false, false, &Progress::default());
         assert_eq!(r.done, [dest.join("src_1")]);
 
         // Cut moves it.
-        let r = paste(&[src.clone()], &dest, true, false);
+        let r = paste(&[src.clone()], &dest, true, false, &Progress::default());
         assert_eq!(r.done, [dest.join("src_2")]);
         assert!(!src.exists());
+    }
+
+    #[test]
+    fn copy_reports_progress_and_can_be_cancelled() {
+        let t = TempDir::new("progress");
+        let src = t.0.join("src");
+        fs::create_dir(&src).unwrap();
+        let big = vec![7u8; (CHUNKED_COPY_MIN + 12345) as usize];
+        fs::write(src.join("big.bin"), &big).unwrap();
+        fs::write(src.join("small.txt"), "hello").unwrap();
+        let dest = t.0.join("dest");
+        fs::create_dir(&dest).unwrap();
+
+        let p = Progress::default();
+        let r = paste(&[src.clone()], &dest, false, false, &p);
+        assert!(r.errors.is_empty() && !r.cancelled, "{:?}", r.errors);
+        let total = big.len() as u64 + 5;
+        assert_eq!(p.bytes(), (total, total));
+        assert_eq!(fs::read(dest.join("src/big.bin")).unwrap(), big);
+
+        // Cancelled before it starts: nothing is copied, nothing left behind.
+        let p = Progress::default();
+        p.cancel();
+        let r = paste(&[src.clone()], &dest, false, false, &p);
+        assert!(r.cancelled && r.done.is_empty());
+        assert!(!dest.join("src_1").exists());
+
+        // Cancelled in the middle of the big file: the partial copy is removed.
+        let p = Progress::default();
+        p.total.store(1, Ordering::Relaxed);
+        let out = t.0.join("partial.bin");
+        let meta = fs::metadata(src.join("big.bin")).unwrap();
+        let cancel_after_first_chunk = std::thread::scope(|s| {
+            s.spawn(|| {
+                while p.bytes().0 == 0 {
+                    std::hint::spin_loop();
+                }
+                p.cancel();
+            });
+            copy_file(&src.join("big.bin"), &out, &meta, &p)
+        });
+        assert!(cancel_after_first_chunk.is_err() || p.bytes().0 == meta.len());
+        if cancel_after_first_chunk.is_err() {
+            assert!(!out.exists());
+        }
     }
 
     #[test]
@@ -351,7 +513,7 @@ mod tests {
         let t = TempDir::new("self");
         let dir = t.0.join("d");
         fs::create_dir_all(dir.join("inner")).unwrap();
-        let r = paste(&[dir.clone()], &dir.join("inner"), false, false);
+        let r = paste(&[dir.clone()], &dir.join("inner"), false, false, &Progress::default());
         assert!(r.done.is_empty());
         assert_eq!(r.errors.len(), 1);
     }

@@ -28,6 +28,8 @@ pub enum Mode {
     BulkRename,
     /// The fuzzy picker (`z` files, `Z` folders) is open.
     Finder,
+    /// Waiting for a bookmark key after `m` (set) or `'` (go).
+    Mark { set: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,8 @@ impl Mode {
             Mode::Confirm(_) => "CONFIRM",
             Mode::BulkRename => "BULK RENAME",
             Mode::Finder => "FIND",
+            Mode::Mark { set: true } => "SET MARK",
+            Mode::Mark { set: false } => "GO TO MARK",
         }
     }
 
@@ -104,6 +108,9 @@ pub enum Action {
     Quit,
     Find,
     Jump,
+    SetMark,
+    GoToMark,
+    CancelTasks,
     /// A `[[run]]` shell command from the config, by index.
     Run(usize),
 }
@@ -159,6 +166,9 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding { name: "search_prev", keys: &["N"], action: Action::SearchPrev, desc: "previous match" },
     DefaultBinding { name: "find", keys: &["z"], action: Action::Find, desc: "fuzzy find files below this folder" },
     DefaultBinding { name: "jump", keys: &["Z"], action: Action::Jump, desc: "jump to a frequent / recent folder" },
+    DefaultBinding { name: "set_mark", keys: &["m"], action: Action::SetMark, desc: "bookmark this place (then a letter)" },
+    DefaultBinding { name: "go_to_mark", keys: &["'"], action: Action::GoToMark, desc: "go to bookmark (then a letter; ' = back)" },
+    DefaultBinding { name: "cancel_tasks", keys: &["<C-c>"], action: Action::CancelTasks, desc: "cancel running copies / moves" },
     DefaultBinding { name: "command", keys: &[":"], action: Action::Command, desc: "command line" },
     DefaultBinding { name: "toggle_hidden", keys: &["."], action: Action::ToggleHidden, desc: "show / hide hidden files" },
     DefaultBinding { name: "reload", keys: &["R"], action: Action::Reload, desc: "reload" },

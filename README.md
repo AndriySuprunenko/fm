@@ -19,7 +19,8 @@ not a terminal app. You never need the mouse, but it still works.
   and a which-key popup that shows what can follow a prefix.
 - **File operations:** yank / cut / paste (name clashes get `_1`), move to
   Trash, permanent delete with a confirmation, create, and rename. Copies and
-  moves run in the background.
+  moves run in the background with a progress bar, speed and time left, and
+  `Ctrl-c` cancels them without leaving half-copied files behind.
 - **Bulk rename:** mark several files and press `r` to edit all their names
   as text, either in the built-in editor or in your own editor
   (`general.editor` in the config).
@@ -29,6 +30,9 @@ not a terminal app. You never need the mouse, but it still works.
   Previews load in the background and are cached.
 - **Fuzzy find (`z`):** fuzzy-search every file below the current folder,
   respecting `.gitignore`. Results appear while the search is still running.
+- **Bookmarks:** `m a` remembers the folder and the hovered file under the
+  letter `a`; `' a` takes you back. `''` returns to the previous folder.
+  Bookmarks are kept between runs.
 - **Jump (`Z`):** go back to frequent or recent folders, ranked the way
   zoxide ranks them.
 - **Config file:** set your own keymap, colors, syntax theme, pane ratios and
@@ -71,12 +75,15 @@ Press `?` inside fm to see the full list, including your own changes.
 | `t` `gt` `gT` `]` `[` `Ctrl-w` | new, next, previous, close tab |
 | `/` `n` `N` | search in folder, next / previous match |
 | `z` / `Z` | fuzzy find files / jump to a folder |
+| `m` + letter / `'` + letter | set bookmark / go to bookmark |
+| `''` | back to the previous folder |
+| `Ctrl-c` | cancel running copies / moves |
 | `.` | show / hide hidden files |
 | `R` | reload |
 | `:` | command line |
 | `?` / `q` | help / quit |
 
-Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:config`
+Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`, `:delmarks a b` (or `:delmarks!`), `:config`
 (opens the config file), `:source` (reloads it), `:help`, `:q`, and `:N` to go
 to line N.
 
@@ -109,8 +116,8 @@ cmd  = 'code "$@"'     # marked (or hovered) files are "$@"
 desc = "open in VS Code"
 ```
 
-The folders that `Z` remembers are stored in `~/.local/share/fm/dirs.tsv`
-(or in `$XDG_DATA_HOME/fm/`).
+The folders that `Z` remembers and your bookmarks are stored in
+`~/.local/share/fm/` (or in `$XDG_DATA_HOME/fm/`).
 
 ## Development
 
