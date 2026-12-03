@@ -132,6 +132,11 @@ pub struct Gui {
     finder: Option<Finder>,
     /// Enter was pressed before the walk found anything.
     finder_accept: bool,
+    /// Parent and preview pane widths as fractions of the window, so they
+    /// keep their proportions when the window is resized (e.g. tiled).
+    pane_frac: [f32; 2],
+    /// Window width the panes were last laid out for.
+    layout_width: f32,
     /// Window decorations fm started with (they can't change while running).
     decorations: Option<config::Decorations>,
 }
@@ -165,6 +170,8 @@ impl Gui {
             page_rows: 20,
             finder: None,
             finder_accept: false,
+            pane_frac: [1.0 / 8.0, 3.0 / 8.0],
+            layout_width: 0.0,
             decorations: None,
         };
         let (cfg, warnings) = config::load();
@@ -186,6 +193,9 @@ impl Gui {
         if cfg.general.ratios.iter().all(|r| *r > 0.0) {
             self.ratios = cfg.general.ratios;
         }
+        let sum: f32 = self.ratios.iter().sum();
+        self.pane_frac = [self.ratios[0] / sum, self.ratios[2] / sum];
+        self.layout_width = 0.0; // re-apply the ratios on the next frame
         let decorations = cfg.general.decorations();
         if self.decorations.is_some_and(|d| d != decorations) {
             warnings.push("hide_window_decorations changes apply after restarting fm".into());
@@ -1527,14 +1537,28 @@ impl eframe::App for Gui {
         });
         egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         // Same 1:4:3 proportions yazi uses by default; panes are resizable.
-        egui::Panel::left("parent")
+        // egui remembers a panel's width in points. When the window width
+        // changes, forget it so the panes are laid out again from their
+        // proportions; otherwise a window that opens small and is then
+        // enlarged (as tiling window managers do) keeps tiny side panes.
+        let resized = (width - self.layout_width).abs() > 0.5;
+        if resized {
+            ctx.data_mut(|d| d.remove_by_type::<egui::containers::panel::PanelState>());
+            self.layout_width = width;
+        }
+        let [left_frac, right_frac] = self.pane_frac;
+        let left = egui::Panel::left("parent")
             .resizable(true)
-            .default_size(width * self.ratios[0] / self.ratios.iter().sum::<f32>())
+            .default_size(width * left_frac)
             .show(ui, |ui| clicks.extend(self.parent_pane(ui)));
-        egui::Panel::right("preview")
+        let right = egui::Panel::right("preview")
             .resizable(true)
-            .default_size(width * self.ratios[2] / self.ratios.iter().sum::<f32>())
+            .default_size(width * right_frac)
             .show(ui, |ui| clicks.extend(self.preview_pane(ui)));
+        // Remember widths the user drags to, as proportions.
+        if !resized && width > 0.0 {
+            self.pane_frac = [left.response.rect.width() / width, right.response.rect.width() / width];
+        }
         let mut rows = self.page_rows;
         egui::CentralPanel::default().show(ui, |ui| {
             rows = (ui.available_height() / ROW_HEIGHT) as usize;
