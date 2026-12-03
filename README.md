@@ -44,6 +44,18 @@ not a terminal app. You never need the mouse, but it still works.
 
 ## Install
 
+### Download the app (macOS 11+)
+
+Download **fm-x.y.z.dmg** from [Releases](https://github.com/AndriySuprunenko/fm/releases),
+open it, and drag **fm** onto **Applications**. It runs on Apple silicon and
+Intel Macs.
+
+Test builds aren't signed with an Apple Developer ID, so macOS blocks the
+first launch: open fm once, then go to **System Settings → Privacy & Security**
+and click **Open Anyway** (on macOS 14 and older: right-click fm → **Open**).
+
+### Build from source
+
 You need a recent stable Rust toolchain (edition 2024, Rust 1.85 or newer).
 
 ```sh
@@ -137,6 +149,19 @@ The folders that `Z` remembers and your bookmarks are stored in
 
 See [Configuration](https://github.com/AndriySuprunenko/fm/wiki/Configuration)
 in the wiki for every option.
+
+### Build the app and DMG yourself
+
+```sh
+scripts/make-dmg.sh             # dist/fm.app and dist/fm-<version>.dmg (universal)
+scripts/make-dmg.sh --install   # …and copy fm.app to /Applications
+scripts/make-dmg.sh --publish   # …and upload the DMG to a GitHub pre-release
+```
+
+A universal build needs both Rust targets
+(`rustup target add aarch64-apple-darwin x86_64-apple-darwin`); use `--native`
+to build for your Mac only. See `scripts/make-dmg.sh --help` for signing with
+a Developer ID.
 
 ## Development
 
