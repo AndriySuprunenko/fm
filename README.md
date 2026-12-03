@@ -5,6 +5,8 @@ A keyboard-first GUI file manager written in Rust, with vim keys and a
 regular desktop window (built with [egui](https://github.com/emilk/egui)),
 not a terminal app. You never need the mouse, but it still works.
 
+📖 **Documentation: [the wiki](https://github.com/AndriySuprunenko/fm/wiki)**
+
 ```
 ┌ / › Users › me › projects › fm ───────────────────────────────────────┐
 │ parent      │ current folder                  │ preview               │
@@ -37,6 +39,8 @@ not a terminal app. You never need the mouse, but it still works.
   zoxide ranks them.
 - **Config file:** set your own keymap, colors, syntax theme, pane ratios and
   zoom, and bind shell commands to keys. Changes apply as soon as you save.
+- **Tiling-friendly:** hide the title bar (or all window decorations), and the
+  panes keep their proportions when a tiling window manager resizes the window.
 
 ## Install
 
@@ -49,6 +53,15 @@ cargo install --path .
 ```
 
 Then run `fm` to open the current folder, or `fm <path>` to open another one.
+After pulling new changes, run `cargo install --path .` again to update.
+
+> **macOS:** macOS ships its own `/usr/bin/fm` (Apple's Foundation Models
+> CLI), which comes before `~/.cargo/bin` in `PATH`, so a plain `fm` starts
+> Apple's tool. Add an alias to your `~/.zshrc`:
+>
+> ```sh
+> alias fm="$HOME/.cargo/bin/fm"
+> ```
 
 fm is developed on macOS. Trash, Quick Look previews and `open` for files
 are macOS-specific today; Linux and Windows may build but are untested.
@@ -83,9 +96,12 @@ Press `?` inside fm to see the full list, including your own changes.
 | `:` | command line |
 | `?` / `q` | help / quit |
 
-Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`, `:delmarks a b` (or `:delmarks!`), `:config`
-(opens the config file), `:source` (reloads it), `:help`, `:q`, and `:N` to go
-to line N.
+Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
+`:delmarks a b` (or `:delmarks!`), `:config` (opens the config file),
+`:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
+
+The mouse works too: click to select, double-click to open, click a path
+segment or the parent pane to go there, and drag the pane borders.
 
 ## Config
 
@@ -99,7 +115,7 @@ show_hidden = true
 editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
 ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1
-hide_window_decorations = "titlebar-only"   # or "yes"; nice with tiling WMs
+hide_window_decorations = "titlebar-only"   # or "yes"; applies at startup
 
 [theme]
 mode = "dark"
@@ -119,16 +135,21 @@ desc = "open in VS Code"
 The folders that `Z` remembers and your bookmarks are stored in
 `~/.local/share/fm/` (or in `$XDG_DATA_HOME/fm/`).
 
+See [Configuration](https://github.com/AndriySuprunenko/fm/wiki/Configuration)
+in the wiki for every option.
+
 ## Development
 
 ```sh
-cargo run -- <path>   # run a debug build
-cargo test            # unit tests
+cargo run -- <path>          # run a debug build
+cargo test                   # unit tests
+FM_KEYS="zmain" cargo run    # debug builds: type keys at startup (for scripted checks)
 ```
 
 The code is laid out by job: `app.rs` holds the state, `gui.rs` draws the
-window, `keymap.rs` handles keys, `ops.rs` does file operations, `preview.rs`
-builds previews, and `finder.rs` / `jump.rs` power `z` / `Z`.
+window, `keymap.rs` handles keys, `config.rs` reads the config, `ops.rs` does
+file operations, `preview.rs` builds previews, `finder.rs` / `jump.rs` power
+`z` / `Z`, and `bookmarks.rs` keeps the `m` / `'` bookmarks.
 
 ## License
 
