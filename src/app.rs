@@ -797,6 +797,22 @@ impl App {
         self.transfer(paths, dest, cut, false);
     }
 
+    /// Drag and drop: move (or copy) `paths` into `dest`. Files already in
+    /// `dest`, and folders dropped into themselves, are left alone.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, dest: PathBuf, copy: bool) {
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !dest.starts_with(p) && (copy || p.parent() != Some(dest.as_path())))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        if !copy {
+            self.clear_marks();
+        }
+        self.transfer(paths, dest, !copy, false);
+    }
+
     /// Copy (or move, when `cut`) `paths` into `dest` in the background,
     /// with progress, cancelling and undo.
     fn transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, cut: bool, overwrite: bool) {

@@ -269,6 +269,9 @@ pub struct Gui {
     places: (Instant, Vec<crate::places::Place>),
     /// The row under the cursor while moving through Places (`gp`).
     places_cursor: usize,
+    /// Where files can be dropped this frame: (area, folder). Later
+    /// entries are on top (a folder row over its pane).
+    drop_zones: std::cell::RefCell<Vec<(egui::Rect, PathBuf)>>,
     /// Re-reads the folders on screen when their files change.
     watcher: crate::watch::Watcher,
     /// When the folders were last re-read because of a change.
@@ -369,6 +372,7 @@ impl Gui {
             left_places: true,
             places: (Instant::now(), Vec::new()),
             places_cursor: 0,
+            drop_zones: Default::default(),
             watcher: crate::watch::Watcher::new(ctx.clone()),
             last_auto_reload: std::time::Instant::now(),
             quitting: false,
@@ -1763,6 +1767,7 @@ impl Gui {
                         ..Default::default()
                     };
                     let resp = entry_row(ui, e, style, &self.colors);
+                    self.drop_target(&resp, e);
                     if style.selected && self.scroll_to_cursor {
                         resp.scroll_to_me(Some(egui::Align::Center));
                     }
@@ -1775,6 +1780,9 @@ impl Gui {
     }
 
     fn current_pane(&mut self, ui: &mut Ui) -> Option<Click> {
+        self.drop_zones
+            .borrow_mut()
+            .push((ui.max_rect(), self.app.cwd.clone()));
         if self.app.entries.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new("empty folder").weak().italics())
@@ -1817,6 +1825,7 @@ impl Gui {
             let rows = app.entries.len().div_ceil(cols);
             let scroll_to_cursor = self.scroll_to_cursor;
             let colors = &self.colors;
+            let zones = &self.drop_zones;
             ScrollArea::vertical()
                 .id_salt("grid")
                 .auto_shrink(false)
@@ -1833,12 +1842,19 @@ impl Gui {
                                 row_rect.min + egui::vec2(c as f32 * tile_w, 0.0),
                                 egui::vec2(tile_w, TILE_H),
                             );
-                            let resp =
-                                ui.interact(rect, egui::Id::unique(("tile", i)), Sense::click());
+                            let resp = ui.interact(
+                                rect,
+                                egui::Id::unique(("tile", i)),
+                                Sense::click_and_drag(),
+                            );
                             let thumb = (!e.is_dir && crate::preview::has_thumbnail(&e.path))
                                 .then(|| thumbs.get(&e.path))
                                 .flatten();
                             grid_tile(ui, rect, &resp, e, style_of(i, e), thumb, colors);
+                            drag_source(&resp, app, &e.path);
+                            if e.is_dir {
+                                zones.borrow_mut().push((rect, e.path.clone()));
+                            }
                             if i == app.cursor && scroll_to_cursor {
                                 ui.scroll_to_rect(rect, None);
                             }
@@ -1869,6 +1885,8 @@ impl Gui {
                         ..style_of(i, e)
                     };
                     let resp = entry_row(ui, e, style, &self.colors);
+                    drag_source(&resp, app, &e.path);
+                    self.drop_target(&resp, e);
                     if style.selected && self.scroll_to_cursor {
                         resp.scroll_to_me(None);
                     }
@@ -1880,6 +1898,98 @@ impl Gui {
                 }
             });
         click
+    }
+
+    /// A folder row is somewhere files can be dropped.
+    fn drop_target(&self, resp: &egui::Response, e: &Entry) {
+        if e.is_dir {
+            self.drop_zones
+                .borrow_mut()
+                .push((resp.rect, e.path.clone()));
+        }
+    }
+
+    /// The folder under the pointer that dragged files would go into.
+    fn drop_zone_at(&self, pos: Option<egui::Pos2>) -> Option<(egui::Rect, PathBuf)> {
+        let zones = self.drop_zones.borrow();
+        match pos {
+            Some(pos) => zones.iter().rev().find(|(r, _)| r.contains(pos)).cloned(),
+            None => None,
+        }
+    }
+
+    /// Drag and drop: files dragged inside fm (rows, tiles) or from
+    /// another app, dropped on a folder row, a pane or a place.
+    /// Inside fm a drop moves (hold ⌥ to copy); from other apps it copies.
+    fn handle_drops(&mut self, ctx: &Context) {
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
+        let copy_key = ctx.input(|i| i.modifiers.alt);
+        let (hovered_files, dropped): (bool, Vec<PathBuf>) = ctx.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect(),
+            )
+        });
+        // Files from another app: copy them where the pointer is (or into
+        // the folder on screen when the pointer position isn't known).
+        if !dropped.is_empty() {
+            let dest = self
+                .drop_zone_at(pointer)
+                .map_or_else(|| self.app.cwd.clone(), |(_, d)| d);
+            self.app.drop_files(dropped, dest, true);
+            return;
+        }
+        let inside = egui::DragAndDrop::payload::<DragFiles>(ctx);
+        if inside.is_none() && !hovered_files {
+            return;
+        }
+        let zone = self.drop_zone_at(pointer);
+        let p = self.colors.palette;
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_target"));
+        let painter = ctx.layer_painter(layer);
+        if let Some((rect, _)) = &zone {
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                7.0,
+                egui::Stroke::new(2.0, p.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let Some(files) = inside else { return };
+        // What is being dragged, next to the pointer.
+        if let Some(pos) = pointer {
+            let what = match files.paths.as_slice() {
+                [one] => one
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                many => plural_files(many.len()),
+            };
+            let verb = if copy_key { "Copy" } else { "Move" };
+            let text = match &zone {
+                Some((_, d)) => format!("{verb} {what} to {}", tilde(d)),
+                None => what,
+            };
+            egui::Area::new(egui::Id::unique("drag_label"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pos + egui::vec2(14.0, 10.0))
+                .interactable(false)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(text).size(12.5));
+                    });
+                });
+        }
+        if ctx.input(|i| i.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(ctx);
+            if let Some((_, dest)) = zone {
+                self.app.drop_files(files.paths.clone(), dest, copy_key);
+            }
+        }
     }
 
     /// Re-read the Places list every couple of seconds (disks come and
@@ -2048,6 +2158,9 @@ impl Gui {
                     if selected && focused && self.scroll_to_cursor {
                         resp.scroll_to_me(None);
                     }
+                    self.drop_zones
+                        .borrow_mut()
+                        .push((full, place.path.clone()));
                     if click.is_none() && resp.clicked() {
                         click = Some(Click::Cd(place.path.clone()));
                     }
@@ -2143,14 +2256,24 @@ impl Gui {
             egui::Stroke::new(1.0, if live { p.accent } else { p.border }),
             egui::StrokeKind::Inside,
         );
-        let name = tilde(dir);
         let color = if live { p.text } else { p.weak };
-        let galley = ui.painter().layout(
-            name,
-            egui::FontId::proportional(13.0),
-            color,
-            rect.width() - 20.0,
-        );
+        // One line: a long path loses its start ("…/scratchpad/t").
+        let font = egui::FontId::proportional(13.0);
+        let max_w = rect.width() - 20.0;
+        let mut name = tilde(dir);
+        let mut galley = ui
+            .painter()
+            .layout_no_wrap(name.clone(), font.clone(), color);
+        while galley.size().x > max_w && name.chars().count() > 2 {
+            let rest: String = name.chars().skip(2).collect();
+            name = match rest.find('/') {
+                Some(i) => format!("…{}", &rest[i..]),
+                None => format!("…{rest}"),
+            };
+            galley = ui
+                .painter()
+                .layout_no_wrap(name.clone(), font.clone(), color);
+        }
         let pos = egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(pos, galley, color);
         ui.add_space(4.0);
@@ -2165,6 +2288,9 @@ impl Gui {
     /// The split view's other side: a plain list; clicking it moves there.
     fn other_pane(&self, ui: &mut Ui) -> Option<Click> {
         let o = self.app.other.as_ref()?;
+        self.drop_zones
+            .borrow_mut()
+            .push((ui.max_rect(), o.cwd().to_path_buf()));
         if o.entries.is_empty() {
             let text = match &o.error {
                 Some(e) => e.clone(),
@@ -2204,6 +2330,8 @@ impl Gui {
                             .flatten(),
                     };
                     let resp = entry_row(ui, e, style, &self.colors);
+                    drag_source(&resp, &self.app, &e.path);
+                    self.drop_target(&resp, e);
                     if style.selected {
                         // Where the cursor lands after `w`: outlined, so it
                         // stands out from the striped rows.
@@ -3381,6 +3509,26 @@ fn list_date(t: SystemTime) -> Option<String> {
     })
 }
 
+/// What a drag carries: the files, by path.
+struct DragFiles {
+    paths: Vec<PathBuf>,
+}
+
+/// Start dragging from a row or tile: the marked files when the row is
+/// one of them, otherwise just that file.
+fn drag_source(resp: &egui::Response, app: &App, path: &Path) {
+    if resp.drag_started() {
+        let paths = if app.is_marked(path) {
+            let mut v: Vec<PathBuf> = app.marks.iter().cloned().collect();
+            v.sort();
+            v
+        } else {
+            vec![path.to_path_buf()]
+        };
+        egui::DragAndDrop::set_payload(&resp.ctx, DragFiles { paths });
+    }
+}
+
 /// A small hard-disk icon for the Places sidebar.
 fn paint_disk_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     let body = egui::Rect::from_center_size(
@@ -3454,8 +3602,10 @@ fn paint_view_icon(painter: &egui::Painter, c: egui::Pos2, view: View, color: Co
 /// One full-width, clickable row for a file or folder: a rounded pill when
 /// selected, a colored icon, the name, and the size on the right.
 fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::Response {
-    let (full, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let (full, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_HEIGHT),
+        Sense::click_and_drag(),
+    );
     if !ui.is_rect_visible(full) {
         return resp;
     }
@@ -3660,6 +3810,7 @@ impl eframe::App for Gui {
             self.app.ensure_other();
         }
         self.auto_reload(&ctx);
+        self.drop_zones.borrow_mut().clear();
         self.dir_items
             .update(&self.app.cwd, &self.app.entries, self.app.show_hidden, &ctx);
         if let (View::Split, Some(o)) = (self.view, &self.app.other) {
@@ -3784,6 +3935,7 @@ impl eframe::App for Gui {
             });
         self.page_rows = rows;
 
+        self.handle_drops(&ctx);
         clicks.extend(self.quick_look(&ctx));
         self.which_key(&ctx);
         self.confirm_dialog(&ctx);
