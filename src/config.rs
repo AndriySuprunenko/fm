@@ -33,6 +33,8 @@ pub struct General {
     pub zoom: f32,
     /// Like kitty's option: "no", "titlebar-only" or "yes". Read at startup.
     pub hide_window_decorations: String,
+    /// How files are shown at startup: "columns", "list" or "grid".
+    pub view: String,
 }
 
 /// What `general.hide_window_decorations` asks for.
@@ -47,6 +49,8 @@ pub enum Decorations {
 }
 
 pub const DECORATION_VALUES: &[&str] = &["no", "titlebar-only", "yes"];
+
+pub const VIEW_VALUES: &[&str] = &["columns", "list", "grid"];
 
 impl General {
     pub fn decorations(&self) -> Decorations {
@@ -66,6 +70,7 @@ impl Default for General {
             ratios: [1.0, 4.0, 3.0],
             zoom: 1.0,
             hide_window_decorations: "no".into(),
+            view: "columns".into(),
         }
     }
 }
@@ -220,6 +225,13 @@ impl Config {
                 g.hide_window_decorations
             ));
         }
+        if !VIEW_VALUES.contains(&g.view.as_str()) {
+            w.push(format!(
+                "general.view: expected one of {}, got {:?}",
+                VIEW_VALUES.join(", "),
+                g.view
+            ));
+        }
         w
     }
 }
@@ -265,6 +277,8 @@ pub fn template() -> String {
 # hide_window_decorations = "no"   # "titlebar-only" (handy with tiling window
 #                                  # managers) or "yes" (no border either);
 #                                  # applies when fm starts
+# view = "columns"                 # or "list" (name, date, size, kind) or
+#                                  # "grid" (icons and thumbnails); \ switches
 
 [theme]
 # mode = "dark"             # or "light", or "classic" (the original grey look)

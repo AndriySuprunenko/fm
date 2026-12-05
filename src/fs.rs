@@ -10,6 +10,8 @@ pub struct Entry {
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: u64,
+    /// Last change, for the list view.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 impl Entry {
@@ -31,12 +33,14 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
             let meta = fs::metadata(&path).ok();
             let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified = meta.as_ref().and_then(|m| m.modified().ok());
             Some(Entry {
                 name,
                 path,
                 is_dir,
                 is_symlink,
                 size,
+                modified,
             })
         })
         .filter(|e| show_hidden || !e.is_hidden())

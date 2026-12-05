@@ -286,6 +286,39 @@ pub fn build(path: &Path, theme: &str, max_side: u32) -> Preview {
     )
 }
 
+/// Can the grid view show a thumbnail for this file?
+pub fn has_thumbnail(path: &Path) -> bool {
+    let ext = extension(path);
+    is_image(&ext) || quicklook_supports(&ext)
+}
+
+/// A small picture of the file for the grid view: (width, height, RGBA).
+pub fn thumbnail(path: &Path, side: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let ext = extension(path);
+    let preview = if is_image(&ext) {
+        let img = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .decode()
+            .ok()?;
+        image_preview(img, "image", side)
+    } else if quicklook_supports(&ext) {
+        quicklook(path, side)?
+    } else {
+        return None;
+    };
+    match preview {
+        Preview::Image {
+            width,
+            height,
+            rgba,
+            ..
+        } => Some((width, height, rgba)),
+        _ => None,
+    }
+}
+
 fn image_preview(img: image::DynamicImage, source: &'static str, max_side: u32) -> Preview {
     let original = (img.width(), img.height());
     let img = if img.width() > max_side || img.height() > max_side {

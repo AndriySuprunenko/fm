@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
-    self, Align2, Color32, Context, FontId, Key, Modifiers, RichText, ScrollArea, Sense, Ui,
+    self, Align, Align2, Color32, Context, FontId, Key, Modifiers, RichText, ScrollArea, Sense, Ui,
 };
 
 use crate::app::App;
@@ -106,6 +106,54 @@ impl Colors {
     }
 }
 
+/// How the middle of the window shows the current folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// Parent, current and preview side by side (like yazi / ranger).
+    Columns,
+    /// One list with name, date, size and kind columns, and the preview.
+    List,
+    /// Big icons and thumbnails in a grid, and the preview.
+    Grid,
+}
+
+impl View {
+    const ALL: [View; 3] = [View::Grid, View::List, View::Columns];
+
+    fn named(name: &str) -> Option<View> {
+        match name {
+            "columns" | "column" | "c" => Some(View::Columns),
+            "list" | "l" => Some(View::List),
+            "grid" | "icons" | "g" => Some(View::Grid),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            View::Columns => "columns",
+            View::List => "list",
+            View::Grid => "grid",
+        }
+    }
+
+    fn next(self) -> View {
+        match self {
+            View::Columns => View::List,
+            View::List => View::Grid,
+            View::Grid => View::Columns,
+        }
+    }
+}
+
+/// Grid tiles, in points.
+const TILE_W: f32 = 112.0;
+const TILE_H: f32 = 112.0;
+/// List view columns, from the right edge: kind, size, modified.
+const LIST_KIND_W: f32 = 150.0;
+const LIST_SIZE_W: f32 = 80.0;
+const LIST_DATE_W: f32 = 140.0;
+
 /// Something the user clicked; applied after drawing so we don't mutate
 /// the entry lists while iterating over them.
 enum Click {
@@ -114,6 +162,7 @@ enum Click {
     Reveal(PathBuf),
     Cd(PathBuf),
     Tab(usize),
+    View(View),
 }
 
 /// State of the built-in bulk-rename editor.
@@ -175,6 +224,12 @@ pub struct Gui {
     decorations: Option<config::Decorations>,
     /// Free space on the current folder's volume: (folder, when checked, bytes).
     free_space: Option<(PathBuf, Instant, Option<u64>)>,
+    view: View,
+    /// The view the config asked for, to notice when it changes.
+    config_view: Option<View>,
+    /// Tiles per row in the grid view (for j / k).
+    grid_cols: usize,
+    thumbs: crate::thumbs::Thumbs,
 }
 
 impl Gui {
@@ -211,6 +266,10 @@ impl Gui {
             layout_width: 0.0,
             decorations: None,
             free_space: None,
+            view: View::Columns,
+            config_view: None,
+            grid_cols: 1,
+            thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
@@ -246,6 +305,11 @@ impl Gui {
             warnings.push("hide_window_decorations changes apply after restarting fm".into());
         }
         self.decorations.get_or_insert(decorations);
+        let view = View::named(&cfg.general.view).unwrap_or(View::Columns);
+        if self.config_view != Some(view) {
+            self.config_view = Some(view);
+            self.view = view;
+        }
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
         let default_syntax = if light {
@@ -364,6 +428,20 @@ impl Gui {
                     self.app.error = None;
                     self.app.message = None;
                 }
+                // In the grid, h / l (and the arrows) move sideways;
+                // <BS> and <CR> still go up and into folders.
+                if self.view == View::Grid && !self.keys.has_pending_keys() {
+                    let side = match token {
+                        "h" | "<Left>" => Some(-1),
+                        "l" | "<Right>" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(d) = side {
+                        self.app.move_cursor(d);
+                        self.scroll_to_cursor = true;
+                        return;
+                    }
+                }
                 if let Feed::Matched(action, count) = self.keys.feed(token) {
                     self.run(ctx, action, count);
                 }
@@ -395,11 +473,22 @@ impl Gui {
                 self.mode = Mode::Normal;
             }
         }
+        // In the grid, j / k move a whole row.
+        let row = if self.view == View::Grid {
+            self.grid_cols.max(1) as isize
+        } else {
+            1
+        };
+        if action == Action::CycleView {
+            self.set_view(self.view.next());
+            self.app.message = Some(format!("View: {}", self.view.name()));
+            return;
+        }
         let app = &mut self.app;
 
         match action {
-            Action::Down => app.move_cursor(step),
-            Action::Up => app.move_cursor(-step),
+            Action::Down => app.move_cursor(step * row),
+            Action::Up => app.move_cursor(-step * row),
             Action::Leave => (0..n).for_each(|_| app.leave()),
             Action::Enter => app.enter(),
             Action::Top => app.select(count.map_or(0, |c| c.saturating_sub(1).min(last))),
@@ -532,6 +621,7 @@ impl Gui {
             Action::Undo => (0..n).for_each(|_| app.undo()),
             Action::Redo => (0..n).for_each(|_| app.redo()),
             Action::Extract => app.extract(),
+            Action::CycleView => {} // handled above
             Action::QuickLook => {
                 if app.hovered().is_some() {
                     self.mode = Mode::QuickLook;
@@ -1143,6 +1233,11 @@ impl Gui {
                 });
             }
             "extract" => self.app.extract(),
+            "view" => match View::named(arg) {
+                Some(v) => self.set_view(v),
+                None if arg.is_empty() => self.set_view(self.view.next()),
+                None => self.app.error = Some("usage: :view columns | list | grid".into()),
+            },
             "config" => self.open_config(),
             "source" => self.reload_config(ctx),
             _ if cmd.parse::<usize>().is_ok() => {
@@ -1182,10 +1277,17 @@ impl Gui {
             Click::Reveal(p) => self.app.reveal(&p),
             Click::Cd(p) => self.app.cd(p),
             Click::Tab(i) => self.app.switch_tab(i),
+            Click::View(v) => self.set_view(v),
         }
         if matches!(self.mode, Mode::Visual { .. }) {
             self.mode = Mode::Normal;
         }
+        self.scroll_to_cursor = true;
+    }
+
+    fn set_view(&mut self, view: View) {
+        self.view = view;
+        self.layout_width = 0.0; // lay the panes out again
         self.scroll_to_cursor = true;
     }
 
@@ -1202,7 +1304,7 @@ impl Gui {
         let rect = ui.max_rect();
         let resp = ui.interact(
             rect,
-            egui::Id::new("fm_titlebar"),
+            egui::Id::unique("fm_titlebar"),
             egui::Sense::click_and_drag(),
         );
         if resp.drag_started() {
@@ -1229,6 +1331,10 @@ impl Gui {
         let p = self.colors.palette;
         let mut click = None;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(v) = self.view_switcher(ui) {
+                click = Some(Click::View(v));
+            }
+            ui.add_space(6.0);
             // Tabs on the right, shown once there is more than one.
             if self.app.tab_count() > 1 {
                 let titles = self.app.tab_titles();
@@ -1298,6 +1404,46 @@ impl Gui {
         click
     }
 
+    /// Three buttons (grid, list, columns), the current view highlighted.
+    fn view_switcher(&self, ui: &mut Ui) -> Option<View> {
+        let p = self.colors.palette;
+        let mut picked = None;
+        let seg = egui::vec2(34.0, 24.0);
+        let pad = 3.0;
+        let (outer, _) = ui.allocate_exact_size(
+            egui::vec2(seg.x * 3.0 + pad * 2.0, seg.y + pad * 2.0),
+            Sense::hover(),
+        );
+        let painter = ui.painter();
+        painter.rect(
+            outer,
+            9.0,
+            p.surface,
+            egui::Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        for (i, view) in View::ALL.into_iter().enumerate() {
+            let rect =
+                egui::Rect::from_min_size(outer.min + egui::vec2(pad + seg.x * i as f32, pad), seg);
+            let resp = ui
+                .interact(rect, egui::Id::unique(("view_switch", i)), Sense::click())
+                .on_hover_text(format!("{} view  (\\ switches)", view.name()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let active = view == self.view;
+            if active {
+                ui.painter().rect_filled(rect, 7.0, p.selection);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rect, 7.0, p.hover);
+            }
+            let color = if active { p.selection_text } else { p.weak };
+            paint_view_icon(ui.painter(), rect.center(), view, color);
+            if resp.clicked() {
+                picked = Some(view);
+            }
+        }
+        picked
+    }
+
     /// Path bar segments: (label, folder, is_last). Paths in your home
     /// folder start at "~".
     fn crumbs(&self) -> Vec<(String, PathBuf, bool)> {
@@ -1348,7 +1494,7 @@ impl Gui {
         click
     }
 
-    fn current_pane(&self, ui: &mut Ui) -> Option<Click> {
+    fn current_pane(&mut self, ui: &mut Ui) -> Option<Click> {
         if self.app.entries.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new("empty folder").weak().italics())
@@ -1361,23 +1507,80 @@ impl Gui {
             }
             _ => None,
         };
-        let clip = self.clipboard_set();
+        let app = &self.app;
+        let clip: Option<(HashSet<&Path>, bool)> = app
+            .clipboard
+            .as_ref()
+            .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut));
+        let style_of = |i: usize, e: &Entry| RowStyle {
+            selected: i == app.cursor,
+            active: true,
+            marked: visual.is_some_and(|(a, b)| (a..=b).contains(&i)) || app.is_marked(&e.path),
+            show_size: true,
+            clip: clip
+                .as_ref()
+                .and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
+            indent: 0.0,
+            list: false,
+        };
         let mut click = None;
+        if self.view == View::Grid {
+            let thumbs = &mut self.thumbs;
+            thumbs.set_dir(&app.cwd);
+            let cols = ((ui.available_width() / TILE_W).floor() as usize).max(1);
+            self.grid_cols = cols;
+            // Spread the leftover width between the tiles.
+            let tile_w = ui.available_width() / cols as f32;
+            let rows = app.entries.len().div_ceil(cols);
+            let scroll_to_cursor = self.scroll_to_cursor;
+            let colors = &self.colors;
+            ScrollArea::vertical()
+                .id_salt("grid")
+                .auto_shrink(false)
+                .show_rows(ui, TILE_H, rows, |ui, range| {
+                    for r in range {
+                        let (row_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(tile_w * cols as f32, TILE_H),
+                            Sense::hover(),
+                        );
+                        for c in 0..cols {
+                            let i = r * cols + c;
+                            let Some(e) = app.entries.get(i) else { break };
+                            let rect = egui::Rect::from_min_size(
+                                row_rect.min + egui::vec2(c as f32 * tile_w, 0.0),
+                                egui::vec2(tile_w, TILE_H),
+                            );
+                            let resp =
+                                ui.interact(rect, egui::Id::unique(("tile", i)), Sense::click());
+                            let thumb = (!e.is_dir && crate::preview::has_thumbnail(&e.path))
+                                .then(|| thumbs.get(&e.path))
+                                .flatten();
+                            grid_tile(ui, rect, &resp, e, style_of(i, e), thumb, colors);
+                            if i == app.cursor && scroll_to_cursor {
+                                ui.scroll_to_rect(rect, None);
+                            }
+                            if resp.double_clicked() {
+                                click = Some(Click::Enter);
+                            } else if resp.clicked() {
+                                click = Some(Click::Select(i));
+                            }
+                        }
+                    }
+                });
+            return click;
+        }
+        let list = self.view == View::List;
+        if list {
+            list_header(ui, &self.colors);
+        }
         ScrollArea::vertical()
             .id_salt("current")
             .auto_shrink(false)
             .show(ui, |ui| {
-                for (i, e) in self.app.entries.iter().enumerate() {
-                    let in_visual = visual.is_some_and(|(a, b)| (a..=b).contains(&i));
+                for (i, e) in app.entries.iter().enumerate() {
                     let style = RowStyle {
-                        selected: i == self.app.cursor,
-                        active: true,
-                        marked: in_visual || self.app.is_marked(&e.path),
-                        show_size: true,
-                        clip: clip
-                            .as_ref()
-                            .and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
-                        indent: 0.0,
+                        list,
+                        ..style_of(i, e)
                     };
                     let resp = entry_row(ui, e, style, &self.colors);
                     if style.selected && self.scroll_to_cursor {
@@ -1391,14 +1594,6 @@ impl Gui {
                 }
             });
         click
-    }
-
-    /// Paths in the clipboard, and whether they were cut.
-    fn clipboard_set(&self) -> Option<(HashSet<&Path>, bool)> {
-        self.app
-            .clipboard
-            .as_ref()
-            .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut))
     }
 
     fn preview_pane(&mut self, ui: &mut Ui) -> Option<Click> {
@@ -1576,6 +1771,7 @@ impl Gui {
                             is_dir: item.is_dir,
                             is_symlink: false,
                             size: item.size,
+                            modified: None,
                         };
                         let indent = item.path.matches('/').count() as f32 * 16.0;
                         entry_row(
@@ -2049,6 +2245,7 @@ impl Gui {
                             (":cd <path>", "change folder (~ and relative paths work)"),
                             (":<N>", "go to line N"),
                             (":hidden", "toggle hidden files"),
+                            (":view [columns|list|grid]", "how files are shown"),
                             (":tabnew [path]", "open a tab (here or at path)"),
                             (":tabclose", "close tab"),
                             (":config", "edit the config file"),
@@ -2279,6 +2476,202 @@ struct RowStyle {
     clip: Option<bool>,
     /// Extra left space, for nesting (archive contents).
     indent: f32,
+    /// List view: date, size and kind columns on the right.
+    list: bool,
+}
+
+/// Column titles above the list view, lined up with `entry_row`.
+fn list_header(ui: &mut Ui, colors: &Colors) {
+    let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    let rect = full.shrink2(egui::vec2(4.0, 0.0));
+    let p = &colors.palette;
+    let painter = ui.painter();
+    let font = FontId::proportional(12.0);
+    let y = rect.center().y;
+    let right = rect.right() - 10.0;
+    let cols_left = right - LIST_KIND_W - LIST_SIZE_W - LIST_DATE_W;
+    painter.text(
+        egui::pos2(rect.left() + 34.0, y),
+        Align2::LEFT_CENTER,
+        "Name",
+        font.clone(),
+        p.weak,
+    );
+    painter.text(
+        egui::pos2(cols_left, y),
+        Align2::LEFT_CENTER,
+        "Modified",
+        font.clone(),
+        p.weak,
+    );
+    painter.text(
+        egui::pos2(cols_left + LIST_DATE_W + LIST_SIZE_W - 16.0, y),
+        Align2::RIGHT_CENTER,
+        "Size",
+        font.clone(),
+        p.weak,
+    );
+    painter.text(
+        egui::pos2(right - LIST_KIND_W, y),
+        Align2::LEFT_CENTER,
+        "Kind",
+        font,
+        p.weak,
+    );
+    painter.hline(
+        full.x_range(),
+        full.bottom() - 0.5,
+        egui::Stroke::new(1.0, p.border),
+    );
+}
+
+/// One tile of the grid view: a thumbnail (or a big icon) with the name
+/// under it, up to two lines.
+fn grid_tile(
+    ui: &Ui,
+    rect: egui::Rect,
+    resp: &egui::Response,
+    e: &Entry,
+    style: RowStyle,
+    thumb: Option<&egui::TextureHandle>,
+    colors: &Colors,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = &colors.palette;
+    let painter = ui.painter();
+    let cell = rect.shrink(4.0);
+    let radius = 10.0;
+    if style.selected {
+        painter.rect_filled(cell, radius, p.selection);
+        if style.marked {
+            painter.rect_stroke(
+                cell,
+                radius,
+                egui::Stroke::new(1.5, colors.mark),
+                egui::StrokeKind::Inside,
+            );
+        }
+    } else if style.marked {
+        painter.rect_filled(cell, radius, colors.mark.gamma_multiply(0.16));
+    } else if resp.hovered() {
+        painter.rect_filled(cell, radius, p.hover);
+    }
+    if let Some(cut) = style.clip {
+        let c = if cut { colors.cut } else { colors.yank };
+        painter.circle_filled(cell.right_top() + egui::vec2(-9.0, 9.0), 3.5, c);
+    }
+    let dim = e.is_hidden() || style.clip == Some(true);
+    let fade = |c: Color32| if dim { c.gamma_multiply(0.55) } else { c };
+
+    // Picture area: the top 60 points of the tile.
+    let pic = egui::Rect::from_center_size(
+        egui::pos2(cell.center().x, cell.top() + 36.0),
+        egui::vec2(cell.width() - 20.0, 56.0),
+    );
+    let kind = Kind::of(&e.name, e.is_dir);
+    if let Some(tex) = thumb {
+        let size = tex.resolution_vec2();
+        let scale = (pic.width() / size.x).min(pic.height() / size.y).min(1.0);
+        let img = egui::Rect::from_center_size(pic.center(), size * scale);
+        let tint = fade(Color32::WHITE);
+        egui::Image::new((tex.id(), img.size()))
+            .corner_radius(4)
+            .tint(tint)
+            .paint_at(ui, img);
+        painter.rect_stroke(
+            img,
+            4.0,
+            egui::Stroke::new(1.0, p.border),
+            egui::StrokeKind::Outside,
+        );
+    } else {
+        let icon = egui::Rect::from_center_size(pic.center(), egui::vec2(44.0, 44.0));
+        style::paint_icon(painter, icon, kind, fade(colors.icon(kind)));
+    }
+
+    let color = if style.selected {
+        p.selection_text
+    } else if style.marked {
+        colors.mark
+    } else if e.is_dir {
+        colors.dir
+    } else if e.is_symlink {
+        colors.link
+    } else {
+        p.text
+    };
+    let mut job = egui::text::LayoutJob::single_section(
+        e.name.clone(),
+        egui::TextFormat::simple(FontId::proportional(12.5), fade(color)),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: cell.width() - 12.0,
+        max_rows: 2,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    job.halign = Align::Center;
+    let galley = painter.layout_job(job);
+    painter.galley(
+        egui::pos2(cell.center().x, cell.top() + 70.0),
+        galley,
+        color,
+    );
+}
+
+/// "Today 14:05", "Yesterday 09:12", "3 Dec 2026 18:40".
+fn list_date(t: SystemTime) -> Option<String> {
+    let tz = jiff::tz::TimeZone::system();
+    let when = jiff::Timestamp::try_from(t)
+        .ok()?
+        .to_zoned_datetime(tz.clone());
+    let today = jiff::Timestamp::now().to_zoned_datetime(tz).date();
+    let day = when.date();
+    let time = when.strftime("%H:%M");
+    Some(if day == today {
+        format!("Today {time}")
+    } else if today.yesterday().ok() == Some(day) {
+        format!("Yesterday {time}")
+    } else {
+        when.strftime("%-d %b %Y %H:%M").to_string()
+    })
+}
+
+/// The little pictures on the view switcher, drawn with lines.
+fn paint_view_icon(painter: &egui::Painter, c: egui::Pos2, view: View, color: Color32) {
+    let stroke = egui::Stroke::new(1.4, color);
+    match view {
+        View::Grid => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let r = egui::Rect::from_center_size(
+                    c + egui::vec2(dx * 3.6, dy * 3.6),
+                    egui::vec2(5.4, 5.4),
+                );
+                painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            }
+        }
+        View::List => {
+            for dy in [-4.0, 0.0, 4.0] {
+                painter.circle_filled(c + egui::vec2(-5.5, dy), 1.1, color);
+                painter.line_segment([c + egui::vec2(-2.5, dy), c + egui::vec2(7.0, dy)], stroke);
+            }
+        }
+        View::Columns => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(15.0, 12.0));
+            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Middle);
+            for dx in [-2.5, 2.5] {
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dx, r.top()),
+                        egui::pos2(c.x + dx, r.bottom()),
+                    ],
+                    stroke,
+                );
+            }
+        }
+    }
 }
 
 /// One full-width, clickable row for a file or folder: a rounded pill when
@@ -2353,6 +2746,58 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     style::paint_icon(painter, icon_rect, kind, icon_color);
 
     let font = FontId::proportional(14.0);
+    let detail_color = if style.selected && style.active {
+        p.selection_text.gamma_multiply(0.7)
+    } else {
+        p.weak
+    };
+    if style.list {
+        let name_left = rect.left() + 34.0;
+        let right = rect.right() - 10.0;
+        let cols_left = right - LIST_KIND_W - LIST_SIZE_W - LIST_DATE_W;
+        let max_width = (cols_left - 16.0 - name_left).max(10.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font.clone(), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(name_left, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        let y = rect.center().y;
+        let small = FontId::proportional(13.0);
+        if let Some(date) = e.modified.and_then(list_date) {
+            painter.text(
+                egui::pos2(cols_left, y),
+                Align2::LEFT_CENTER,
+                date,
+                small.clone(),
+                detail_color,
+            );
+        }
+        let size = if e.is_dir {
+            "—".to_string()
+        } else {
+            human_size(e.size)
+        };
+        painter.text(
+            egui::pos2(cols_left + LIST_DATE_W + LIST_SIZE_W - 16.0, y),
+            Align2::RIGHT_CENTER,
+            size,
+            small.clone(),
+            detail_color,
+        );
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(kind.describe(&e.name), small, detail_color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(LIST_KIND_W - 8.0);
+        let galley = painter.layout_job(job);
+        painter.galley(
+            egui::pos2(right - LIST_KIND_W, y - galley.size().y / 2.0),
+            galley,
+            detail_color,
+        );
+        return resp;
+    }
     let size_text = (style.show_size && !e.is_dir).then(|| human_size(e.size));
     let size_width = size_text.as_ref().map_or(0.0, |t| {
         painter
@@ -2406,6 +2851,7 @@ impl eframe::App for Gui {
             self.scroll_to_cursor = true;
         }
         self.app.poll_previews();
+        self.thumbs.poll(&ctx);
         self.watch_config(&ctx);
         // Wake once a second even when idle, so a saved config applies
         // while your editor is still in front.
@@ -2459,11 +2905,14 @@ impl eframe::App for Gui {
             self.layout_width = width;
         }
         let [left_frac, right_frac] = self.pane_frac;
-        let left = egui::Panel::left("parent")
-            .resizable(true)
-            .default_size(width * left_frac)
-            .frame(frame(p.side, 4, 6))
-            .show(ui, |ui| clicks.extend(self.parent_pane(ui)));
+        // The parent folder pane belongs to the columns view only.
+        let left = (self.view == View::Columns).then(|| {
+            egui::Panel::left("parent")
+                .resizable(true)
+                .default_size(width * left_frac)
+                .frame(frame(p.side, 4, 6))
+                .show(ui, |ui| clicks.extend(self.parent_pane(ui)))
+        });
         let right = egui::Panel::right("preview")
             .resizable(true)
             .default_size(width * right_frac)
@@ -2471,16 +2920,22 @@ impl eframe::App for Gui {
             .show(ui, |ui| clicks.extend(self.preview_pane(ui)));
         // Remember widths the user drags to, as proportions.
         if !resized && width > 0.0 {
-            self.pane_frac = [
-                left.response.rect.width() / width,
-                right.response.rect.width() / width,
-            ];
+            if let Some(left) = &left {
+                self.pane_frac[0] = left.response.rect.width() / width;
+            }
+            self.pane_frac[1] = right.response.rect.width() / width;
         }
         let mut rows = self.page_rows;
         egui::CentralPanel::default()
             .frame(frame(p.bg, 6, 6))
             .show(ui, |ui| {
-                rows = (ui.available_height() / ROW_HEIGHT) as usize;
+                rows = match self.view {
+                    // Ctrl-d / Ctrl-f move by whole screens of tiles.
+                    View::Grid => {
+                        (ui.available_height() / TILE_H).max(1.0) as usize * self.grid_cols
+                    }
+                    _ => (ui.available_height() / ROW_HEIGHT) as usize,
+                };
                 clicks.extend(self.current_pane(ui));
             });
         self.page_rows = rows;

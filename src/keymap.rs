@@ -125,6 +125,8 @@ pub enum Action {
     Redo,
     QuickLook,
     Extract,
+    /// Columns → list → grid → columns.
+    CycleView,
     /// A `[[run]]` shell command from the config, by index.
     Run(usize),
 }
@@ -426,6 +428,12 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &[":"],
         action: Action::Command,
         desc: "command line",
+    },
+    DefaultBinding {
+        name: "cycle_view",
+        keys: &["\\"],
+        action: Action::CycleView,
+        desc: "switch view: columns, list, grid",
     },
     DefaultBinding {
         name: "toggle_hidden",

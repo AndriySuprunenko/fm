@@ -36,6 +36,10 @@ not a terminal app. You never need the mouse, but it still works.
 - **Looks:** an ink-blue dark theme, a light theme and the original grey
   "classic" one, with rounded rows, colored icons by file type, and free disk
   space in the status bar.
+- **Three views (`\`):** columns (parent / current / preview), a list with
+  modified date, size and kind, or a grid of icons with thumbnails for
+  images, PDFs and videos. Switch with `\`, `:view`, or the buttons at the
+  top right. In the grid, `h` `j` `k` `l` move between tiles.
 - **Big preview (`Space`):** the preview fills most of the window; `j` / `k`
   go through the files while it stays open.
 - **Archives:** zip, tar (gz, bz2, xz, zst), 7z, rar and more show their
@@ -128,12 +132,14 @@ Press `?` inside fm to see the full list, including your own changes.
 | `''` | back to the previous folder |
 | `Ctrl-c` | cancel running copies / moves |
 | `.` | show / hide hidden files |
+| `\` | switch view: columns, list, grid |
 | `R` | reload |
 | `:` | command line |
 | `?` / `q` | help / quit |
 
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
+`:view [columns|list|grid]`,
 `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
@@ -153,6 +159,7 @@ editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
 ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1
 hide_window_decorations = "titlebar-only"   # or "yes"; applies at startup
+view = "grid"           # or "columns" (default), or "list"
 
 [theme]
 mode = "dark"           # or "light", or "classic"
