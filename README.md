@@ -137,6 +137,7 @@ Press `?` inside fm to see the full list, including your own changes.
 | `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses; remembered |
 | `R` | reload |
 | `:` | command line |
+| `Ctrl-L` / `⌘L` | type a path in the path bar (`Tab` completes) |
 | `?` / `q` | help / quit |
 
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
@@ -146,7 +147,8 @@ Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
 The mouse works too: click to select, double-click to open, click a path
-segment or the parent pane to go there, and drag the pane borders.
+segment or the parent pane to go there, click the empty part of the path bar
+to type a path, and drag the pane borders.
 
 ## Config
 

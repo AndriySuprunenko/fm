@@ -177,6 +177,8 @@ enum Click {
     Tab(usize),
     View(View),
     Sort(crate::fs::SortBy),
+    /// The empty part of the path bar: start typing a path.
+    EditPath,
 }
 
 /// State of the built-in bulk-rename editor.
@@ -552,6 +554,10 @@ impl Gui {
         } else {
             1
         };
+        if action == Action::EditPath {
+            self.start_goto();
+            return;
+        }
         if action == Action::CycleView {
             self.set_view(self.view.next());
             self.app.message = Some(format!("View: {}", self.view.name()));
@@ -695,6 +701,7 @@ impl Gui {
             Action::Redo => (0..n).for_each(|_| app.redo()),
             Action::Extract => app.extract(),
             Action::CycleView => {} // handled above
+            Action::EditPath => {}  // handled above
             Action::Sort(by) => app.sort_by(by),
             Action::SortReverse => app.sort_by(app.sort.by),
             Action::QuickLook => {
@@ -749,8 +756,12 @@ impl Gui {
                 return self.cancel_line();
             }
             "<CR>" => return self.submit_line(ctx),
+            "<Tab>" if self.mode == Mode::GoTo => return self.complete_path(),
             t => {
                 self.line.handle(t);
+                if self.mode == Mode::GoTo {
+                    self.app.message = None; // old completion matches
+                }
             }
         }
         // Incremental search: jump to the first match as you type.
@@ -759,6 +770,84 @@ impl Gui {
             self.app.select(target.unwrap_or(self.search_origin));
             self.scroll_to_cursor = true;
         }
+    }
+
+    /// Start typing a path in the path bar, beginning with the current one.
+    fn start_goto(&mut self) {
+        let mut text = tilde(&self.app.cwd);
+        if !text.ends_with('/') {
+            text.push('/');
+        }
+        let n = text.chars().count();
+        self.line.set(&text, n);
+        self.mode = Mode::GoTo;
+    }
+
+    /// Go to a typed path: a folder opens, a file is shown in its folder.
+    fn go_to(&mut self, text: &str) {
+        let target = self.expand_path(text);
+        let target = target.canonicalize().unwrap_or(target);
+        if target.is_dir() {
+            self.app.cd_checked(target);
+        } else if target.exists() {
+            self.app.reveal(&target);
+        } else {
+            self.app.error = Some(format!("no such file or folder: {text}"));
+        }
+    }
+
+    /// Tab in the path bar: complete the last part of the path to a folder
+    /// name (as far as all the matches agree).
+    fn complete_path(&mut self) {
+        let text = self.line.text().to_string();
+        let (dir_part, prefix) = match text.rfind('/') {
+            Some(i) => (&text[..=i], &text[i + 1..]),
+            None => ("", text.as_str()),
+        };
+        let dir = if dir_part.is_empty() {
+            self.app.cwd.clone()
+        } else {
+            self.expand_path(dir_part)
+        };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let lower = prefix.to_lowercase();
+        let show_hidden = self.app.show_hidden || prefix.starts_with('.');
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                n.to_lowercase().starts_with(&lower) && (show_hidden || !n.starts_with('.'))
+            })
+            .collect();
+        names.sort();
+        let completed = match names.as_slice() {
+            [] => return,
+            [one] => format!("{one}/"),
+            many => {
+                // The longest start they all share (keeping the typed case
+                // when they differ only in case).
+                let first: Vec<char> = many[0].chars().collect();
+                let mut len = first.len();
+                for n in &many[1..] {
+                    len = len.min(n.chars().zip(&first).take_while(|(a, b)| a == *b).count());
+                }
+                let common: String = first[..len].iter().collect();
+                if common.chars().count() <= prefix.chars().count() {
+                    let shown: Vec<&str> = many.iter().take(8).map(String::as_str).collect();
+                    let more = if many.len() > 8 { " …" } else { "" };
+                    self.app.message = Some(format!("{}{more}", shown.join("  ")));
+                    return;
+                }
+                common
+            }
+        };
+        let new = format!("{dir_part}{completed}");
+        let n = new.chars().count();
+        self.line.set(&new, n);
+        self.app.message = None;
     }
 
     fn submit_line(&mut self, ctx: &Context) {
@@ -774,6 +863,7 @@ impl Gui {
             Mode::Command => self.exec_command(ctx, text.trim()),
             Mode::Rename => self.app.rename(&text),
             Mode::Create if !text.trim().is_empty() => self.app.create(&text),
+            Mode::GoTo if !text.trim().is_empty() => self.go_to(text.trim()),
             _ => {}
         }
         self.scroll_to_cursor = true;
@@ -1364,6 +1454,7 @@ impl Gui {
             Click::Tab(i) => self.app.switch_tab(i),
             Click::View(v) => self.set_view(v),
             Click::Sort(by) => self.app.sort_by(by),
+            Click::EditPath => self.start_goto(),
         }
         if matches!(self.mode, Mode::Visual { .. }) {
             self.mode = Mode::Normal;
@@ -1465,6 +1556,30 @@ impl Gui {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        if self.mode == Mode::GoTo {
+                            // Typing a path: the text with a caret.
+                            let (before, after) = self.line.split();
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new(before).color(p.text));
+                            let (caret, _) =
+                                ui.allocate_exact_size(egui::vec2(2.0, 16.0), Sense::hover());
+                            ui.painter().rect_filled(caret, 1.0, p.accent);
+                            ui.label(RichText::new(after).color(p.text));
+                            return;
+                        }
+                        // Clicking the empty part of the bar types a path.
+                        // Registered first, so the crumbs (drawn on top)
+                        // keep their own clicks.
+                        let field = ui
+                            .interact(
+                                ui.max_rect(),
+                                egui::Id::unique("path_field"),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Text);
+                        if field.clicked() {
+                            click = Some(Click::EditPath);
+                        }
                         let crumbs = self.crumbs();
                         for (i, (name, dir, last)) in crumbs.iter().cloned().enumerate() {
                             // The root is shown as "/" already; no separator after it.
@@ -1477,10 +1592,14 @@ impl Gui {
                                 RichText::new(name).color(p.weak)
                             };
                             let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
-                            if !last
-                                && resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
+                            if last {
+                                // The current folder: clicking it types a path too.
+                                if resp.on_hover_cursor(egui::CursorIcon::Text).clicked() {
+                                    click = Some(Click::EditPath);
+                                }
+                            } else if resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
                             {
                                 click = Some(Click::Cd(dir));
                             }
@@ -2044,6 +2163,7 @@ impl Gui {
                 Mode::Finder => Color32::from_rgb(120, 200, 120),
                 Mode::Mark { .. } => self.colors.mark,
                 Mode::QuickLook => self.colors.palette.accent,
+                Mode::GoTo => Color32::from_rgb(190, 140, 240),
             };
             egui::Frame::NONE
                 .fill(badge_color)
@@ -2061,6 +2181,21 @@ impl Gui {
             ui.add_space(4.0);
 
             match self.mode {
+                // The path itself is typed in the path bar above.
+                Mode::GoTo => match &self.app.message {
+                    // Several folders match: list them.
+                    Some(m) => {
+                        ui.label(RichText::new(m).monospace());
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new(
+                                "Enter  go    Tab  complete a folder name    Esc  cancel",
+                            )
+                            .weak(),
+                        );
+                    }
+                },
                 m if m.is_prompt() => {
                     let prefix = match m {
                         Mode::Search => "/",

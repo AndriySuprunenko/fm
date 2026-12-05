@@ -36,6 +36,8 @@ pub enum Mode {
     },
     /// The big preview over the window (`<Space>`).
     QuickLook,
+    /// Typing a path into the path bar (click it, or `<C-l>`).
+    GoTo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +61,7 @@ impl Mode {
             Mode::Mark { set: true } => "SET MARK",
             Mode::Mark { set: false } => "GO TO MARK",
             Mode::QuickLook => "PREVIEW",
+            Mode::GoTo => "GO TO",
         }
     }
 
@@ -66,7 +69,7 @@ impl Mode {
     pub fn is_prompt(self) -> bool {
         matches!(
             self,
-            Mode::Search | Mode::Command | Mode::Rename | Mode::Create
+            Mode::Search | Mode::Command | Mode::Rename | Mode::Create | Mode::GoTo
         )
     }
 }
@@ -127,6 +130,8 @@ pub enum Action {
     Extract,
     /// Columns → list → grid → columns.
     CycleView,
+    /// Type a path in the path bar.
+    EditPath,
     /// Sort by this (again: reverse).
     Sort(crate::fs::SortBy),
     SortReverse,
@@ -431,6 +436,12 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &[":"],
         action: Action::Command,
         desc: "command line",
+    },
+    DefaultBinding {
+        name: "edit_path",
+        keys: &["<C-l>", "<D-l>"],
+        action: Action::EditPath,
+        desc: "type a path to go to (Tab completes)",
     },
     DefaultBinding {
         name: "cycle_view",
