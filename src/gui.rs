@@ -20,57 +20,59 @@ use crate::fs::{Entry, human_size};
 use crate::config::{self, Config, ThemeConfig};
 use crate::keymap::{Action, Confirm, Feed, KeyParser, Keymap, Mode};
 use crate::line::LineEdit;
+use crate::style::{self, Kind, Palette};
 
-const ROW_HEIGHT: f32 = 22.0;
+const ROW_HEIGHT: f32 = 26.0;
 /// Result rows shown in the `z` / `Z` picker.
 const FINDER_ROWS: usize = 14;
 /// How far J / K scroll the preview, in points.
 const PREVIEW_STEP: f32 = 160.0;
-/// Accent colors, from the `[theme]` section of the config.
+/// Colors from the `[theme]` section of the config: the palette the panes
+/// are drawn on, plus accent colors for folders, marks and the clipboard.
 #[derive(Clone, Copy)]
 struct Colors {
+    palette: Palette,
     dir: Color32,
     link: Color32,
     mark: Color32,
     yank: Color32,
     cut: Color32,
+    /// Icon color per file kind, indexed by `Kind as usize`.
+    icons: [Color32; 9],
 }
 
 impl Colors {
-    fn defaults(light: bool) -> Self {
-        if light {
-            Self {
-                dir: Color32::from_rgb(30, 90, 200),
-                link: Color32::from_rgb(0, 130, 140),
-                mark: Color32::from_rgb(190, 120, 0),
-                yank: Color32::from_rgb(40, 140, 60),
-                cut: Color32::from_rgb(200, 50, 50),
-            }
+    fn defaults(palette: Palette) -> Self {
+        let rgb = Color32::from_rgb;
+        let (dir, link, mark, yank, cut) = if !palette.dark {
+            (rgb(40, 70, 190), rgb(0, 130, 140), rgb(190, 120, 0), rgb(40, 140, 60), rgb(200, 50, 50))
+        } else if palette.bg == Palette::CLASSIC.bg {
+            (rgb(110, 160, 255), rgb(90, 200, 200), rgb(235, 175, 70), rgb(120, 200, 120), rgb(230, 100, 100))
         } else {
-            Self {
-                dir: Color32::from_rgb(110, 160, 255),
-                link: Color32::from_rgb(90, 200, 200),
-                mark: Color32::from_rgb(235, 175, 70),
-                yank: Color32::from_rgb(120, 200, 120),
-                cut: Color32::from_rgb(230, 100, 100),
-            }
+            (rgb(159, 180, 255), rgb(111, 211, 201), rgb(240, 184, 102), rgb(143, 209, 158), rgb(240, 132, 132))
+        };
+        Self { palette, dir, link, mark, yank, cut, icons: Kind::ALL.map(|k| k.default_color(palette.dark)) }
+    }
+
+    fn from_config(t: &ThemeConfig) -> Self {
+        let palette = Palette::named(t.mode.as_deref().unwrap_or("dark"));
+        let d = Self::defaults(palette);
+        let pick = |v: Option<&String>, default: Color32| {
+            v.and_then(|s| config::parse_color(s).ok()).map_or(default, |[r, g, b]| Color32::from_rgb(r, g, b))
+        };
+        Self {
+            palette,
+            dir: pick(t.dir.as_ref(), d.dir),
+            link: pick(t.link.as_ref(), d.link),
+            mark: pick(t.mark.as_ref(), d.mark),
+            yank: pick(t.yank.as_ref(), d.yank),
+            cut: pick(t.cut.as_ref(), d.cut),
+            icons: Kind::ALL.map(|k| pick(t.icons.get(k.name()), d.icons[k as usize])),
         }
     }
 
-    fn from_config(t: &ThemeConfig, light: bool) -> Self {
-        let d = Self::defaults(light);
-        let pick = |v: &Option<String>, default: Color32| {
-            v.as_deref()
-                .and_then(|s| config::parse_color(s).ok())
-                .map_or(default, |[r, g, b]| Color32::from_rgb(r, g, b))
-        };
-        Self {
-            dir: pick(&t.dir, d.dir),
-            link: pick(&t.link, d.link),
-            mark: pick(&t.mark, d.mark),
-            yank: pick(&t.yank, d.yank),
-            cut: pick(&t.cut, d.cut),
-        }
+    fn icon(&self, kind: Kind) -> Color32 {
+        self.icons[kind as usize]
     }
 }
 
@@ -139,6 +141,8 @@ pub struct Gui {
     layout_width: f32,
     /// Window decorations fm started with (they can't change while running).
     decorations: Option<config::Decorations>,
+    /// Free space on the current folder's volume: (folder, when checked, bytes).
+    free_space: Option<(PathBuf, Instant, Option<u64>)>,
 }
 
 impl Gui {
@@ -150,7 +154,7 @@ impl Gui {
             app,
             mode: Mode::Normal,
             keys: KeyParser::default(),
-            colors: Colors::defaults(false),
+            colors: Colors::defaults(Palette::DARK),
             ratios: [1.0, 4.0, 3.0],
             config_editor: None,
             config_warnings: Vec::new(),
@@ -173,6 +177,7 @@ impl Gui {
             pane_frac: [1.0 / 8.0, 3.0 / 8.0],
             layout_width: 0.0,
             decorations: None,
+            free_space: None,
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
@@ -186,9 +191,9 @@ impl Gui {
         warnings.extend(keymap_warnings);
         self.keys = KeyParser::new(keymap);
 
-        let light = cfg.theme.mode.as_deref() == Some("light");
-        ctx.set_visuals(if light { egui::Visuals::light() } else { egui::Visuals::dark() });
-        self.colors = Colors::from_config(&cfg.theme, light);
+        self.colors = Colors::from_config(&cfg.theme);
+        let light = !self.colors.palette.dark;
+        ctx.set_visuals(self.colors.palette.visuals());
         ctx.set_zoom_factor(cfg.general.zoom.clamp(0.5, 3.0));
         if cfg.general.ratios.iter().all(|r| *r > 0.0) {
             self.ratios = cfg.general.ratios;
@@ -830,45 +835,81 @@ impl Gui {
     // ---- panes ---------------------------------------------------------
 
     fn path_bar(&self, ui: &mut Ui) -> Option<Click> {
+        let p = self.colors.palette;
         let mut click = None;
-        ui.horizontal(|ui| {
-            // One clickable segment per ancestor: / › Users › me › ...
-            let ancestors: Vec<_> = self.app.cwd.ancestors().collect();
-            for (i, dir) in ancestors.iter().rev().enumerate() {
-                let name = dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "/".into());
-                if i > 0 {
-                    ui.label(RichText::new("›").weak());
-                }
-                let is_last = i == ancestors.len() - 1;
-                let text = if is_last { RichText::new(name).strong() } else { RichText::new(name) };
-                if ui.link(text).clicked() && !is_last {
-                    click = Some(Click::Cd(dir.to_path_buf()));
-                }
-            }
-
-            // Tab bar on the right, shown once there is more than one tab.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Tabs on the right, shown once there is more than one.
             if self.app.tab_count() > 1 {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let titles = self.app.tab_titles();
-                    for (i, title) in titles.iter().enumerate().rev() {
-                        let active = i == self.app.active_tab;
-                        let text = RichText::new(format!(" {} {title} ", i + 1)).monospace();
-                        let text = if active {
-                            text.strong().color(Color32::BLACK).background_color(self.colors.dir)
-                        } else {
-                            text.weak()
-                        };
-                        if ui.add(egui::Label::new(text).sense(Sense::click())).clicked() {
-                            click = Some(Click::Tab(i));
-                        }
+                let titles = self.app.tab_titles();
+                for (i, title) in titles.iter().enumerate().rev() {
+                    let active = i == self.app.active_tab;
+                    let (fill, color) = if active { (p.selection, p.selection_text) } else { (p.surface, p.weak) };
+                    let resp = egui::Frame::NONE
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0, if active { p.selection } else { p.border }))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("{}", i + 1)).monospace().color(color.gamma_multiply(0.7)));
+                            ui.label(RichText::new(title).color(color));
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.clicked() {
+                        click = Some(Click::Tab(i));
                     }
-                });
+                }
+                ui.add_space(4.0);
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                egui::Frame::NONE
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (i, (name, dir, last)) in self.crumbs().into_iter().enumerate() {
+                            if i > 0 {
+                                ui.label(RichText::new("/").color(p.weak.gamma_multiply(0.6)));
+                            }
+                            let text = if last {
+                                RichText::new(name).color(p.text).strong()
+                            } else {
+                                RichText::new(name).color(p.weak)
+                            };
+                            let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
+                            if !last && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                click = Some(Click::Cd(dir));
+                            }
+                        }
+                    });
+            });
         });
         click
+    }
+
+    /// Path bar segments: (label, folder, is_last). Paths in your home
+    /// folder start at "~".
+    fn crumbs(&self) -> Vec<(String, PathBuf, bool)> {
+        let home = home();
+        let cwd = &self.app.cwd;
+        let base: Option<&Path> = (cwd.starts_with(&home) && home != Path::new("/")).then_some(home.as_path());
+        let mut out: Vec<(String, PathBuf, bool)> = Vec::new();
+        for dir in cwd.ancestors() {
+            if base == Some(dir) {
+                out.push(("~".into(), dir.to_path_buf(), false));
+                break;
+            }
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+            out.push((name, dir.to_path_buf(), false));
+        }
+        out.reverse();
+        if let Some(last) = out.last_mut() {
+            last.2 = true;
+        }
+        out
     }
 
     fn parent_pane(&self, ui: &mut Ui) -> Option<Click> {
@@ -937,7 +978,14 @@ impl Gui {
         if !matches!(*preview, Preview::Image { .. }) {
             self.preview_texture = None; // free the GPU memory
         }
-        self.preview_header(ui, &preview);
+        if self.app.hovered().is_some() {
+            egui::Panel::bottom("details")
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 10, ..Default::default() }))
+                .show(ui, |ui| self.details_card(ui, &preview));
+        }
+        self.preview_title(ui);
 
         let mut click = None;
         let salt = ("preview", self.app.preview_id);
@@ -1013,43 +1061,97 @@ impl Gui {
         click
     }
 
-    /// Name, size, date, permissions, and what kind of preview this is.
-    fn preview_header(&self, ui: &mut Ui, preview: &Preview) {
-        let (Some(e), Some(info)) = (self.app.hovered(), &self.app.info) else { return };
-        ui.add(egui::Label::new(RichText::new(&e.name).strong()).truncate());
+    /// The file name above the preview.
+    fn preview_title(&self, ui: &mut Ui) {
+        let Some(e) = self.app.hovered() else { return };
+        ui.add(egui::Label::new(RichText::new(&e.name).strong().size(15.0).color(self.colors.palette.text)).truncate());
+        ui.add_space(6.0);
+    }
 
-        let mut facts = Vec::new();
+    /// Card under the preview: type, size, dimensions or line count, dates,
+    /// permissions.
+    fn details_card(&self, ui: &mut Ui, preview: &Preview) {
+        let (Some(e), Some(info)) = (self.app.hovered(), &self.app.info) else { return };
+        let p = self.colors.palette;
+        let kind = Kind::of(&e.name, e.is_dir);
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        let type_name = match preview {
+            Preview::Text { language: Some(lang), .. } if lang != "Plain Text" => lang.clone(),
+            Preview::Hex(_) if kind == Kind::Other => "Binary file".into(),
+            _ => kind.describe(&e.name),
+        };
+        rows.push(("Type", if e.is_symlink { format!("{type_name} (link)") } else { type_name }));
         if let Some(size) = info.size {
-            facts.push(human_size(size));
+            rows.push(("Size", human_size(size)));
         }
         match preview {
-            Preview::Dir(entries) => facts.push(format!("{} items", entries.len())),
-            Preview::Text { language: Some(lang), .. } => facts.push(lang.clone()),
+            Preview::Dir(entries) => rows.push(("Items", entries.len().to_string())),
             Preview::Image { original: (w, h), source, .. } => {
-                facts.push(format!("{w}×{h}"));
+                rows.push(("Dimensions", format!("{w} × {h} px")));
                 if *source != "image" {
-                    facts.push(source.to_string());
+                    rows.push(("Preview", source.to_string()));
                 }
             }
-            Preview::Hex(_) => facts.push("binary".into()),
+            Preview::Text { lines, truncated, .. } => {
+                let n = lines.len();
+                rows.push(("Lines", if *truncated { format!("first {n} shown") } else { n.to_string() }));
+            }
             _ => {}
         }
         if let Some(m) = &info.modified {
-            facts.push(m.clone());
+            rows.push(("Modified", m.clone()));
         }
-        ui.label(RichText::new(facts.join("  ·  ")).weak());
-
-        let mut line = info.permissions.clone();
+        if !info.permissions.is_empty() {
+            rows.push(("Permissions", info.permissions.clone()));
+        }
         if let Some(target) = &info.link_target {
-            line.push_str(&format!("  → {target}"));
+            rows.push(("Links to", target.clone()));
         }
-        if let Preview::Text { truncated: true, .. } = preview {
-            line.push_str("  (showing the start)");
+        if let Some(parent) = e.path.parent() {
+            rows.push(("Where", tilde(parent)));
         }
-        if !line.is_empty() {
-            ui.label(RichText::new(line).monospace().weak().size(11.5));
+
+        egui::Frame::NONE
+            .fill(p.surface)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Details").strong().color(p.text));
+                ui.add_space(4.0);
+                let key_width = 84.0;
+                for (key, value) in rows {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(key_width, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(key_width);
+                                ui.label(RichText::new(key).color(p.weak).size(12.5));
+                            },
+                        );
+                        let mut text = RichText::new(value).color(p.text).size(12.5);
+                        if key == "Permissions" {
+                            text = text.monospace();
+                        }
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                }
+            });
+    }
+
+    /// Re-check free disk space when the folder changes, and every few
+    /// seconds (copies in progress change it).
+    fn update_free_space(&mut self) {
+        let stale = match &self.free_space {
+            Some((dir, at, _)) => *dir != self.app.cwd || at.elapsed() > Duration::from_secs(5),
+            None => true,
+        };
+        if stale {
+            let bytes = style::free_space(&self.app.cwd);
+            self.free_space = Some((self.app.cwd.clone(), Instant::now(), bytes));
         }
-        ui.separator();
     }
 
     /// Vim-like bottom line: mode badge, then either the file info, the
@@ -1067,13 +1169,13 @@ impl Gui {
                 Mode::Finder => Color32::from_rgb(120, 200, 120),
                 Mode::Mark { .. } => self.colors.mark,
             };
-            ui.label(
-                RichText::new(format!(" {} ", self.mode.label()))
-                    .monospace()
-                    .strong()
-                    .color(Color32::BLACK)
-                    .background_color(badge_color),
+            egui::Frame::NONE.fill(badge_color).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 2)).show(
+                ui,
+                |ui| {
+                    ui.label(RichText::new(self.mode.label()).monospace().strong().size(12.0).color(Color32::BLACK));
+                },
             );
+            ui.add_space(4.0);
 
             match self.mode {
                 m if m.is_prompt() => {
@@ -1111,12 +1213,24 @@ impl Gui {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let p = self.colors.palette;
                 let pos = if self.app.entries.is_empty() {
                     "0/0".to_string()
                 } else {
                     format!("{}/{}", self.app.cursor + 1, self.app.entries.len())
                 };
-                ui.label(RichText::new(pos).monospace());
+                let mut facts = vec![pos];
+                if let Some((_, _, Some(free))) = &self.free_space {
+                    facts.push(format!("{} free", human_size(*free)));
+                }
+                egui::Frame::NONE
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(10, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(facts.join("  ·  ")).monospace().size(12.0).color(p.weak));
+                    });
                 if !self.app.marks.is_empty() {
                     ui.label(RichText::new(format!("{} marked", self.app.marks.len())).color(self.colors.mark));
                 }
@@ -1430,22 +1544,27 @@ struct RowStyle {
     clip: Option<bool>,
 }
 
-/// One full-width, clickable row for a file or folder.
+/// One full-width, clickable row for a file or folder: a rounded pill when
+/// selected, a colored icon, the name, and the size on the right.
 fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    if !ui.is_rect_visible(rect) {
+    let (full, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    if !ui.is_rect_visible(full) {
         return resp;
     }
-
-    let visuals = ui.visuals();
+    let rect = full.shrink2(egui::vec2(4.0, 1.5));
+    let p = &colors.palette;
     let painter = ui.painter();
+    let radius = 7.0;
     if style.selected {
-        let fill = if style.active { visuals.selection.bg_fill } else { visuals.widgets.inactive.bg_fill };
-        painter.rect_filled(rect, 4.0, fill);
+        let fill = if style.active { p.selection } else { p.surface };
+        painter.rect_filled(rect, radius, fill);
+        if style.marked {
+            painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, colors.mark), egui::StrokeKind::Inside);
+        }
     } else if style.marked {
-        painter.rect_filled(rect, 4.0, colors.mark.gamma_multiply(0.18));
+        painter.rect_filled(rect, radius, colors.mark.gamma_multiply(0.16));
     } else if resp.hovered() {
-        painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+        painter.rect_filled(rect, radius, p.hover);
     }
     let bar_color = if style.marked {
         Some(colors.mark)
@@ -1453,8 +1572,8 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         style.clip.map(|cut| if cut { colors.cut } else { colors.yank })
     };
     if let Some(c) = bar_color {
-        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
-        painter.rect_filled(bar, 1.0, c);
+        let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(3.0, rect.height() - 10.0));
+        painter.rect_filled(bar, 1.5, c);
     }
 
     let mut color = if style.marked && !style.selected {
@@ -1464,31 +1583,39 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     } else if e.is_symlink {
         colors.link
     } else {
-        visuals.text_color()
+        p.text
     };
     if style.selected && style.active {
-        color = visuals.selection.stroke.color;
-    } else if e.is_hidden() || style.clip == Some(true) {
+        color = p.selection_text;
+    }
+    let dim = e.is_hidden() || style.clip == Some(true);
+    if dim {
         color = color.gamma_multiply(0.55);
     }
 
-    let icon = if e.is_dir { "📁" } else { "📄" };
+    let kind = Kind::of(&e.name, e.is_dir);
+    let mut icon_color = colors.icon(kind);
+    if dim {
+        icon_color = icon_color.gamma_multiply(0.55);
+    }
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + egui::vec2(18.0, 0.0), egui::vec2(15.0, 15.0));
+    style::paint_icon(painter, icon_rect, kind, icon_color);
+
     let font = FontId::proportional(14.0);
-    painter.text(
-        rect.left_center() + egui::vec2(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        format!("{icon}  {}", e.name),
-        font.clone(),
-        color,
-    );
-    if style.show_size && !e.is_dir {
-        painter.text(
-            rect.right_center() - egui::vec2(8.0, 0.0),
-            Align2::RIGHT_CENTER,
-            human_size(e.size),
-            font,
-            visuals.weak_text_color(),
-        );
+    let size_text = (style.show_size && !e.is_dir).then(|| human_size(e.size));
+    let size_width = size_text.as_ref().map_or(0.0, |t| {
+        painter.layout_no_wrap(t.clone(), font.clone(), p.weak).size().x + 20.0
+    });
+    // Cut long names with "…" instead of running under the size column.
+    let name_left = rect.left() + 34.0;
+    let max_width = (rect.right() - 10.0 - size_width - name_left).max(10.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font.clone(), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let galley = painter.layout_job(job);
+    painter.galley(egui::pos2(name_left, rect.center().y - galley.size().y / 2.0), galley, color);
+    if let Some(t) = size_text {
+        let size_color = if style.selected && style.active { p.selection_text.gamma_multiply(0.7) } else { p.weak };
+        painter.text(rect.right_center() - egui::vec2(10.0, 0.0), Align2::RIGHT_CENTER, t, font, size_color);
     }
     resp
 }
@@ -1530,12 +1657,13 @@ impl eframe::App for Gui {
         let mut clicks = Vec::new();
         let width = ui.available_width();
 
-        egui::Panel::top("path_bar").show(ui, |ui| {
-            ui.add_space(4.0);
+        let p = self.colors.palette;
+        let frame = |fill, x, y| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(x, y));
+        egui::Panel::top("path_bar").frame(frame(p.bg, 10, 8)).show(ui, |ui| {
             clicks.extend(self.path_bar(ui));
-            ui.add_space(2.0);
         });
-        egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+        self.update_free_space();
+        egui::Panel::bottom("status_bar").frame(frame(p.bg, 10, 6)).show(ui, |ui| self.status_bar(ui));
         // Same 1:4:3 proportions yazi uses by default; panes are resizable.
         // egui remembers a panel's width in points. When the window width
         // changes, forget it so the panes are laid out again from their
@@ -1550,17 +1678,19 @@ impl eframe::App for Gui {
         let left = egui::Panel::left("parent")
             .resizable(true)
             .default_size(width * left_frac)
+            .frame(frame(p.side, 4, 6))
             .show(ui, |ui| clicks.extend(self.parent_pane(ui)));
         let right = egui::Panel::right("preview")
             .resizable(true)
             .default_size(width * right_frac)
+            .frame(frame(p.side, 12, 10))
             .show(ui, |ui| clicks.extend(self.preview_pane(ui)));
         // Remember widths the user drags to, as proportions.
         if !resized && width > 0.0 {
             self.pane_frac = [left.response.rect.width() / width, right.response.rect.width() / width];
         }
         let mut rows = self.page_rows;
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(frame(p.bg, 6, 6)).show(ui, |ui| {
             rows = (ui.available_height() / ROW_HEIGHT) as usize;
             clicks.extend(self.current_pane(ui));
         });

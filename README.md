@@ -26,7 +26,12 @@ not a terminal app. You never need the mouse, but it still works.
 - **Tabs:** each tab keeps its own folder, cursor and history.
 - **Previews:** syntax-highlighted text, images, folder listings, a hex dump
   for binary files, and Quick Look thumbnails on macOS (PDF, Office, video…).
-  Previews load in the background and are cached.
+  Previews load in the background and are cached. A details card under
+  the preview shows the type, size, pixel size or line count, date and
+  permissions.
+- **Looks:** an ink-blue dark theme, a light theme and the original grey
+  "classic" one, with rounded rows, colored icons by file type, and free disk
+  space in the status bar.
 - **Fuzzy find (`z`):** fuzzy-search every file below the current folder,
   respecting `.gitignore`. Results appear while the search is still running.
 - **Bookmarks:** `m a` remembers the folder and the hovered file under the
@@ -138,9 +143,12 @@ zoom = 1.1
 hide_window_decorations = "titlebar-only"   # or "yes"; applies at startup
 
 [theme]
-mode = "dark"
+mode = "dark"           # or "light", or "classic"
 syntax = "base16-ocean.dark"
-dir = "#6ea0ff"
+dir = "#9fb4ff"
+
+[theme.icons]
+code = "#f0a35e"        # also: folder, text, image, video, audio, archive, data, other
 
 [keymap]
 down = ["j", "<C-n>"]

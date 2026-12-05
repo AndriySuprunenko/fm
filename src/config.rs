@@ -73,7 +73,7 @@ impl Default for General {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ThemeConfig {
-    /// "dark" or "light".
+    /// "dark", "light" or "classic".
     pub mode: Option<String>,
     /// Syntax highlighting theme for previews.
     pub syntax: Option<String>,
@@ -82,6 +82,8 @@ pub struct ThemeConfig {
     pub mark: Option<String>,
     pub yank: Option<String>,
     pub cut: Option<String>,
+    /// Icon colors by file kind: folder, code, text, image, …
+    pub icons: std::collections::BTreeMap<String, String>,
 }
 
 /// `"j"` or `["j", "<Down>"]`.
@@ -167,8 +169,15 @@ impl Config {
             }
         }
         if let Some(mode) = &t.mode {
-            if mode != "dark" && mode != "light" {
-                w.push(format!("theme.mode: expected \"dark\" or \"light\", got {mode:?}"));
+            if !crate::style::THEMES.contains(&mode.as_str()) {
+                w.push(format!("theme.mode: expected one of {}, got {mode:?}", crate::style::THEMES.join(", ")));
+            }
+        }
+        for (kind, color) in &t.icons {
+            if !crate::style::KIND_NAMES.contains(&kind.as_str()) {
+                w.push(format!("theme.icons: unknown kind {kind:?} (choose from: {})", crate::style::KIND_NAMES.join(", ")));
+            } else if let Err(e) = parse_color(color) {
+                w.push(format!("theme.icons.{kind}: {e}"));
             }
         }
         if let Some(s) = &t.syntax {
@@ -231,17 +240,28 @@ pub fn template() -> String {
 #                                  # applies when fm starts
 
 [theme]
-# mode = "dark"             # or "light"
+# mode = "dark"             # or "light", or "classic" (the original grey look)
 # syntax = "base16-ocean.dark"
 "##,
     );
     out.push_str(&format!("#   syntax themes: {}\n", SYNTAX_THEMES.join(", ")));
     out.push_str(
-        r##"# dir  = "#6ea0ff"
-# link = "#5ac8c8"
-# mark = "#ebaf46"
-# yank = "#78c878"
-# cut  = "#e66464"
+        r##"# dir  = "#9fb4ff"
+# link = "#6fd3c9"
+# mark = "#f0b866"
+# yank = "#8fd19e"
+# cut  = "#f08484"
+#
+# [theme.icons]             # icon colors by file kind
+# folder = "#8fa8ff"
+# code = "#f0a35e"
+# text = "#c5cbe0"
+# image = "#d38be3"
+# video = "#ec8585"
+# audio = "#6fd3c9"
+# archive = "#e6c66a"
+# data = "#8fd19e"
+# other = "#7d849c"
 
 [keymap]
 # Each action takes one key ("x") or a list (["x", "<C-x>"]).
@@ -299,7 +319,7 @@ mod tests {
                 let is_setting = body.split_once(" = ").is_some_and(|(k, _)| {
                     !k.trim().is_empty() && k.trim().chars().all(|c| c.is_ascii_lowercase() || c == '_')
                 });
-                if is_setting || body.starts_with("[[run]]") || body.starts_with("keys") || body.starts_with("cmd") || body.starts_with("desc") {
+                if is_setting || body.starts_with("[[run]]") || body.starts_with("[theme.icons]") || body.starts_with("keys") || body.starts_with("cmd") || body.starts_with("desc") {
                     format!("{body}\n")
                 } else {
                     format!("{l}\n")

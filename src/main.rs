@@ -9,6 +9,7 @@ mod keymap;
 mod line;
 mod ops;
 mod preview;
+mod style;
 
 use std::path::PathBuf;
 
