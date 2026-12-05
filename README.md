@@ -61,6 +61,14 @@ not a terminal app. You never need the mouse, but it still works.
 - **Stays running:** like other Mac apps, `q` (or the red button) only
   closes the window; copies keep going, and the Dock icon brings fm back
   where you left it. `Q` or `⌘Q` quits.
+- **Places sidebar:** favorites, your bookmarks, and every disk that's
+  plugged in with its free space and an eject button (`gp` from the
+  keyboard). `left_pane = "parent"` brings back yazi's parent pane.
+- **Drag and drop:** drag files onto a folder, the other side of the split
+  view or a place. A drop moves (hold `⌥` to copy), and files dropped
+  from Finder are copied in.
+- **Always current:** folders refresh by themselves when other apps change
+  their files.
 - **Tiling-friendly:** hide the title bar (or all window decorations), and the
   panes keep their proportions when a tiling window manager resizes the window.
 
@@ -127,6 +135,7 @@ Press `?` inside fm to see the full list, including your own changes.
 | `Ctrl-d` `Ctrl-u` / `Ctrl-f` `Ctrl-b` | half page / page down, up |
 | `H` `L` | back / forward in history |
 | `gh` `gd` `gD` `g/` | go to Home, Downloads, Desktop, `/` |
+| `gp` | Places sidebar: `j` `k`, `Enter` go, `e` eject |
 | `Space` | big preview over the window (`j` `k` next file, `Space` / `Esc` close) |
 | `Tab` / `v` / `Ctrl-a` | mark / visual mode / mark all |
 | `y` `x` `p` `P` | yank, cut, paste, paste and overwrite |
@@ -160,8 +169,9 @@ Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
 The mouse works too: click to select, double-click to open, click a path
-segment or the parent pane to go there, click the empty part of the path bar
-to type a path, and drag the pane borders.
+segment, a place or the parent pane to go there, click the empty part of
+the path bar to type a path, drag files onto folders (⌥ copies), and drag
+the pane borders.
 
 ## Config
 
@@ -177,6 +187,7 @@ ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1
 hide_window_decorations = "titlebar-only"   # or "yes"; applies at startup
 view = "split"          # or "grid"; first-run view, then fm remembers yours
+left_pane = "parent"    # parent folder instead of the Places sidebar
 
 [theme]
 mode = "dark"           # or "light", or "classic"
