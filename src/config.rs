@@ -33,7 +33,7 @@ pub struct General {
     pub zoom: f32,
     /// Like kitty's option: "no", "titlebar-only" or "yes". Read at startup.
     pub hide_window_decorations: String,
-    /// How files are shown at startup: "columns", "list" or "grid".
+    /// How files are shown at startup: "columns" or "grid".
     pub view: String,
 }
 
@@ -50,7 +50,8 @@ pub enum Decorations {
 
 pub const DECORATION_VALUES: &[&str] = &["no", "titlebar-only", "yes"];
 
-pub const VIEW_VALUES: &[&str] = &["columns", "list", "grid"];
+/// ("list" was a separate view for a while; it now means "columns".)
+pub const VIEW_VALUES: &[&str] = &["columns", "grid", "list"];
 
 impl General {
     pub fn decorations(&self) -> Decorations {
@@ -277,8 +278,8 @@ pub fn template() -> String {
 # hide_window_decorations = "no"   # "titlebar-only" (handy with tiling window
 #                                  # managers) or "yes" (no border either);
 #                                  # applies when fm starts
-# view = "columns"                 # or "list" (name, date, size, kind) or
-#                                  # "grid" (icons and thumbnails); \ switches
+# view = "columns"                 # or "grid" (icons and thumbnails);
+#                                  # \\ switches while fm runs
 
 [theme]
 # mode = "dark"             # or "light", or "classic" (the original grey look)

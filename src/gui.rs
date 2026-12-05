@@ -109,21 +109,19 @@ impl Colors {
 /// How the middle of the window shows the current folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
-    /// Parent, current and preview side by side (like yazi / ranger).
+    /// Parent, current (with date, size and kind) and preview side by
+    /// side, like yazi / ranger.
     Columns,
-    /// One list with name, date, size and kind columns, and the preview.
-    List,
     /// Big icons and thumbnails in a grid, and the preview.
     Grid,
 }
 
 impl View {
-    const ALL: [View; 3] = [View::Grid, View::List, View::Columns];
+    const ALL: [View; 2] = [View::Grid, View::Columns];
 
     fn named(name: &str) -> Option<View> {
         match name {
-            "columns" | "column" | "c" => Some(View::Columns),
-            "list" | "l" => Some(View::List),
+            "columns" | "column" | "c" | "list" | "l" => Some(View::Columns),
             "grid" | "icons" | "g" => Some(View::Grid),
             _ => None,
         }
@@ -132,15 +130,13 @@ impl View {
     fn name(self) -> &'static str {
         match self {
             View::Columns => "columns",
-            View::List => "list",
             View::Grid => "grid",
         }
     }
 
     fn next(self) -> View {
         match self {
-            View::Columns => View::List,
-            View::List => View::Grid,
+            View::Columns => View::Grid,
             View::Grid => View::Columns,
         }
     }
@@ -150,9 +146,8 @@ impl View {
 const TILE_W: f32 = 112.0;
 const TILE_H: f32 = 112.0;
 /// List view columns, from the right edge: kind, size, modified.
-const LIST_KIND_W: f32 = 180.0;
-const LIST_SIZE_W: f32 = 90.0;
-const LIST_DATE_W: f32 = 170.0;
+/// Width of the size column ("1.2M", "12 items").
+const LIST_SIZE_W: f32 = 80.0;
 
 /// Something the user clicked; applied after drawing so we don't mutate
 /// the entry lists while iterating over them.
@@ -231,6 +226,60 @@ pub struct Gui {
     /// Tiles per row in the grid view (for j / k).
     grid_cols: usize,
     thumbs: crate::thumbs::Thumbs,
+    /// How many items each folder in the current listing holds, counted
+    /// in the background.
+    dir_items: DirItems,
+}
+
+/// Item counts for the folders in a listing, counted on another thread so
+/// a folder full of big folders doesn't freeze the window.
+#[derive(Default)]
+struct DirItems {
+    /// The listing these counts are for: (folder, entries, hidden shown).
+    key: Option<(PathBuf, usize, bool)>,
+    counts: std::collections::HashMap<PathBuf, usize>,
+    rx: Option<std::sync::mpsc::Receiver<(PathBuf, usize)>>,
+}
+
+impl DirItems {
+    fn update(&mut self, app: &App, ctx: &Context) {
+        let key = (app.cwd.clone(), app.entries.len(), app.show_hidden);
+        if self.key.as_ref() != Some(&key) {
+            self.key = Some(key);
+            self.counts.clear();
+            let dirs: Vec<PathBuf> = app
+                .entries
+                .iter()
+                .filter(|e| e.is_dir)
+                .map(|e| e.path.clone())
+                .collect();
+            let hidden = app.show_hidden;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.rx = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                for (i, dir) in dirs.into_iter().enumerate() {
+                    let Ok(rd) = std::fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    let n = rd
+                        .flatten()
+                        .filter(|e| hidden || !e.file_name().to_string_lossy().starts_with('.'))
+                        .count();
+                    if tx.send((dir, n)).is_err() {
+                        return; // the folder changed
+                    }
+                    if i % 32 == 31 {
+                        ctx.request_repaint();
+                    }
+                }
+                ctx.request_repaint();
+            });
+        }
+        if let Some(rx) = &self.rx {
+            self.counts.extend(rx.try_iter());
+        }
+    }
 }
 
 impl Gui {
@@ -271,6 +320,7 @@ impl Gui {
             config_view: None,
             grid_cols: 1,
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
+            dir_items: DirItems::default(),
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
@@ -1425,7 +1475,10 @@ impl Gui {
         let seg = egui::vec2(34.0, 24.0);
         let pad = 3.0;
         let (outer, _) = ui.allocate_exact_size(
-            egui::vec2(seg.x * 3.0 + pad * 2.0, seg.y + pad * 2.0),
+            egui::vec2(
+                seg.x * View::ALL.len() as f32 + pad * 2.0,
+                seg.y + pad * 2.0,
+            ),
             Sense::hover(),
         );
         let painter = ui.painter();
@@ -1526,6 +1579,7 @@ impl Gui {
             .clipboard
             .as_ref()
             .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut));
+        let dir_items = &self.dir_items.counts;
         let style_of = |i: usize, e: &Entry| RowStyle {
             selected: i == app.cursor,
             active: true,
@@ -1537,6 +1591,7 @@ impl Gui {
             indent: 0.0,
             list: false,
             stripe: false,
+            items: e.is_dir.then(|| dir_items.get(&e.path).copied()).flatten(),
         };
         let mut click = None;
         if self.view == View::Grid {
@@ -1584,7 +1639,7 @@ impl Gui {
                 });
             return click;
         }
-        let list = self.view == View::List;
+        let list = self.view == View::Columns;
         if list {
             if let Some(by) = list_header(ui, &self.colors, app.sort) {
                 click = Some(Click::Sort(by));
@@ -2499,51 +2554,88 @@ struct RowStyle {
     list: bool,
     /// List view: every other row is shaded.
     stripe: bool,
+    /// For folders: how many items they hold, when known.
+    items: Option<usize>,
 }
 
-/// Column titles above the list view, lined up with `entry_row`. Click
+/// Where the detail columns of a row go: the name, then (as width allows)
+/// the date, the size and the kind.
+struct ListCols {
+    /// The name ends here.
+    name_end: f32,
+    date_x: Option<f32>,
+    /// Sizes are right-aligned to this.
+    size_right: f32,
+    kind_x: Option<f32>,
+    kind_w: f32,
+}
+
+fn list_cols(rect: egui::Rect) -> ListCols {
+    let w = rect.width();
+    let right = rect.right() - 10.0;
+    let kind_w = if w >= 720.0 { 150.0 } else { 0.0 };
+    let date_w = if w >= 500.0 { 150.0 } else { 0.0 };
+    let kind_x = (kind_w > 0.0).then_some(right - kind_w);
+    let size_right = kind_x.map_or(right, |x| x - 20.0);
+    let size_left = size_right - LIST_SIZE_W;
+    let date_x = (date_w > 0.0).then_some(size_left - date_w + 20.0);
+    ListCols {
+        name_end: date_x.unwrap_or(size_left) - 12.0,
+        date_x,
+        size_right,
+        kind_x,
+        kind_w,
+    }
+}
+
+/// Column titles above the file list, lined up with `entry_row`. Click
 /// one to sort by it (again to reverse); the current order has an arrow.
 fn list_header(ui: &mut Ui, colors: &Colors, sort: crate::fs::Sort) -> Option<crate::fs::SortBy> {
     use crate::fs::SortBy;
-    let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
+    let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
     let rect = full.shrink2(egui::vec2(4.0, 0.0));
+    let c = list_cols(rect);
     let p = colors.palette;
     let font = FontId::proportional(12.5);
-    let right = rect.right() - 10.0;
-    let cols_left = right - LIST_KIND_W - LIST_SIZE_W - LIST_DATE_W;
-    let size_x = cols_left + LIST_DATE_W + LIST_SIZE_W - 16.0;
     let mut picked = None;
-    // (column, label, text x, anchor, clickable x range)
-    let cols = [
-        (
-            SortBy::Name,
-            "Name",
-            rect.left() + 34.0,
-            Align2::LEFT_CENTER,
-            rect.left()..=cols_left - 8.0,
-        ),
-        (
+    let size_left = c.size_right - LIST_SIZE_W;
+    let mut cols = vec![(
+        SortBy::Name,
+        "Name",
+        rect.left() + 34.0,
+        Align2::LEFT_CENTER,
+        rect.left()..=c.name_end,
+    )];
+    if let Some(x) = c.date_x {
+        cols.push((
             SortBy::Modified,
             "Modified",
-            cols_left,
+            x,
             Align2::LEFT_CENTER,
-            cols_left - 8.0..=size_x - 60.0,
-        ),
-        (
-            SortBy::Size,
-            "Size",
-            size_x,
-            Align2::RIGHT_CENTER,
-            size_x - 60.0..=size_x + 8.0,
-        ),
-        (
+            c.name_end..=size_left + 20.0,
+        ));
+    }
+    let size_start = if c.date_x.is_some() {
+        size_left + 20.0
+    } else {
+        c.name_end
+    };
+    cols.push((
+        SortBy::Size,
+        "Size",
+        c.size_right,
+        Align2::RIGHT_CENTER,
+        size_start..=c.size_right + 8.0,
+    ));
+    if let Some(x) = c.kind_x {
+        cols.push((
             SortBy::Kind,
             "Kind",
-            right - LIST_KIND_W,
+            x,
             Align2::LEFT_CENTER,
-            size_x + 8.0..=right,
-        ),
-    ];
+            c.size_right + 8.0..=rect.right(),
+        ));
+    }
     for (by, label, x, align, xs) in cols {
         let area = egui::Rect::from_x_y_ranges(xs, rect.y_range());
         let resp = ui
@@ -2682,6 +2774,15 @@ fn grid_tile(
     );
 }
 
+/// "1 item", "12 items".
+fn plural_items(n: usize) -> String {
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
+    }
+}
+
 /// "Today 14:05", "Yesterday 09:12", "3 Dec 2026 18:40".
 fn list_date(t: SystemTime) -> Option<String> {
     let tz = jiff::tz::TimeZone::system();
@@ -2711,12 +2812,6 @@ fn paint_view_icon(painter: &egui::Painter, c: egui::Pos2, view: View, color: Co
                     egui::vec2(5.4, 5.4),
                 );
                 painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
-            }
-        }
-        View::List => {
-            for dy in [-4.0, 0.0, 4.0] {
-                painter.circle_filled(c + egui::vec2(-5.5, dy), 1.1, color);
-                painter.line_segment([c + egui::vec2(-2.5, dy), c + egui::vec2(7.0, dy)], stroke);
             }
         }
         View::Columns => {
@@ -2815,12 +2910,10 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         p.weak
     };
     if style.list {
+        let c = list_cols(rect);
         let name_left = rect.left() + 34.0;
-        let right = rect.right() - 10.0;
-        let cols_left = right - LIST_KIND_W - LIST_SIZE_W - LIST_DATE_W;
-        let max_width = (cols_left - 16.0 - name_left).max(10.0);
         let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font.clone(), color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((c.name_end - name_left).max(10.0));
         let galley = painter.layout_job(job);
         painter.galley(
             egui::pos2(name_left, rect.center().y - galley.size().y / 2.0),
@@ -2829,36 +2922,41 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         );
         let y = rect.center().y;
         let small = FontId::proportional(13.0);
-        if let Some(date) = e.modified.and_then(list_date) {
+        if let (Some(x), Some(date)) = (c.date_x, e.modified.and_then(list_date)) {
             painter.text(
-                egui::pos2(cols_left, y),
+                egui::pos2(x, y),
                 Align2::LEFT_CENTER,
                 date,
                 small.clone(),
                 detail_color,
             );
         }
-        let size = if e.is_dir {
-            "—".to_string()
-        } else {
-            human_size(e.size)
+        let size = match (e.is_dir, style.items) {
+            (true, Some(n)) => plural_items(n),
+            (true, None) => "—".to_string(),
+            (false, _) => human_size(e.size),
         };
         painter.text(
-            egui::pos2(cols_left + LIST_DATE_W + LIST_SIZE_W - 16.0, y),
+            egui::pos2(c.size_right, y),
             Align2::RIGHT_CENTER,
             size,
             small.clone(),
             detail_color,
         );
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(kind.describe(&e.name), small, detail_color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(LIST_KIND_W - 8.0);
-        let galley = painter.layout_job(job);
-        painter.galley(
-            egui::pos2(right - LIST_KIND_W, y - galley.size().y / 2.0),
-            galley,
-            detail_color,
-        );
+        if let Some(x) = c.kind_x {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                kind.describe(&e.name),
+                small,
+                detail_color,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(c.kind_w - 8.0);
+            let galley = painter.layout_job(job);
+            painter.galley(
+                egui::pos2(x, y - galley.size().y / 2.0),
+                galley,
+                detail_color,
+            );
+        }
         return resp;
     }
     let size_text = (style.show_size && !e.is_dir).then(|| human_size(e.size));
@@ -2915,6 +3013,7 @@ impl eframe::App for Gui {
         }
         self.app.poll_previews();
         self.thumbs.poll(&ctx);
+        self.dir_items.update(&self.app, &ctx);
         self.watch_config(&ctx);
         // Wake once a second even when idle, so a saved config applies
         // while your editor is still in front.
@@ -2976,9 +3075,7 @@ impl eframe::App for Gui {
                 .frame(frame(p.side, 4, 6))
                 .show(ui, |ui| clicks.extend(self.parent_pane(ui)))
         });
-        // The list is a full-width table: no side panes (Space still
-        // opens the big preview).
-        let right = (self.view != View::List).then(|| {
+        let right = Some(()).map(|()| {
             egui::Panel::right("preview")
                 .resizable(true)
                 .default_size(width * right_frac)

@@ -36,9 +36,10 @@ not a terminal app. You never need the mouse, but it still works.
 - **Looks:** an ink-blue dark theme, a light theme and the original grey
   "classic" one, with rounded rows, colored icons by file type, and free disk
   space in the status bar.
-- **Three views (`\`):** columns (parent / current / preview), a
-  full-width list with Modified, Size and Kind columns, or a grid of icons
-  with thumbnails for images, PDFs and videos. Switch with `\`, `:view`, or the buttons at the
+- **Two views (`\`):** columns (parent / current / preview), where the
+  current folder also shows Modified, Size (item counts for folders) and
+  Kind as the pane gets wider, or a grid of icons with thumbnails for
+  images, PDFs and videos. Switch with `\`, `:view`, or the buttons at the
   top right. In the grid, `h` `j` `k` `l` move between tiles.
 - **Big preview (`Space`):** the preview fills most of the window; `j` / `k`
   go through the files while it stays open.
@@ -132,7 +133,7 @@ Press `?` inside fm to see the full list, including your own changes.
 | `''` | back to the previous folder |
 | `Ctrl-c` | cancel running copies / moves |
 | `.` | show / hide hidden files |
-| `\` | switch view: columns, list, grid |
+| `\` | switch view: columns or grid |
 | `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses |
 | `R` | reload |
 | `:` | command line |
@@ -140,7 +141,7 @@ Press `?` inside fm to see the full list, including your own changes.
 
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
-`:view [columns|list|grid]`, `:sort name|modified|size|kind|reverse`,
+`:view [columns|grid]`, `:sort name|modified|size|kind|reverse`,
 `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
@@ -160,7 +161,7 @@ editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
 ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1
 hide_window_decorations = "titlebar-only"   # or "yes"; applies at startup
-view = "grid"           # or "columns" (default), or "list"
+view = "grid"           # or "columns" (default)
 
 [theme]
 mode = "dark"           # or "light", or "classic"
