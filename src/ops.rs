@@ -334,12 +334,67 @@ pub fn trash_one(path: &Path) -> Result<Option<PathBuf>, String> {
     };
     let url = NSURL::fileURLWithPath(&NSString::from_str(s));
     let mut resulting = None;
-    NSFileManager::defaultManager()
+    match NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
-        .map_err(|e| e.localizedDescription().to_string())?;
-    Ok(resulting
-        .and_then(|u| u.path())
-        .map(|p| PathBuf::from(p.to_string())))
+    {
+        Ok(()) => Ok(resulting
+            .and_then(|u| u.path())
+            .map(|p| PathBuf::from(p.to_string()))),
+        // Apps without Full Disk Access may not write to some Trash
+        // folders (an iCloud Drive Desktop's goes to iCloud's Trash), but
+        // Finder may. macOS asks once whether fm can control Finder.
+        Err(e) => trash_with_finder(path).map(Some).map_err(|finder| {
+            let ns = e.localizedDescription().to_string();
+            if finder.is_empty() {
+                ns
+            } else {
+                format!("{ns} (Finder: {finder})")
+            }
+        }),
+    }
+}
+
+/// Ask Finder to trash `path`; returns where it went in the Trash.
+#[cfg(target_os = "macos")]
+fn trash_with_finder(path: &Path) -> Result<PathBuf, String> {
+    let out = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "tell application \"Finder\" to set r to delete (POSIX file (item 1 of argv) as alias)",
+            "-e",
+            "return POSIX path of (r as alias)",
+            "-e",
+            "end run",
+        ])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trashed = stdout.trim_end_matches('\n');
+    if out.status.success() && !trashed.is_empty() {
+        // Folders come back as ".../name/"; keep the path without it.
+        let trashed = if trashed.len() > 1 {
+            trashed.trim_end_matches('/')
+        } else {
+            trashed
+        };
+        return Ok(PathBuf::from(trashed));
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    // "execution error: Finder got an error: … (-1743)" → the middle part.
+    let msg = err
+        .trim()
+        .split(": ")
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(": ");
+    Err(msg
+        .trim_end_matches(|c: char| c == ')' || c == '-' || c.is_ascii_digit() || c == '(')
+        .trim()
+        .to_string())
 }
 
 #[cfg(not(target_os = "macos"))]
