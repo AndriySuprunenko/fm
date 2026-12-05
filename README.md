@@ -142,7 +142,8 @@ Press `?` inside fm to see the full list, including your own changes.
 | `R` | reload |
 | `:` | command line |
 | `Ctrl-L` / `⌘L` | type a path in the path bar (`Tab` completes) |
-| `?` / `q` | help / quit |
+| `?` | help |
+| `q` / `Q` | close the window (fm keeps running; click the Dock icon to bring it back) / quit |
 
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,

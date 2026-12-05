@@ -118,6 +118,7 @@ pub enum Action {
     ToggleHidden,
     Reload,
     Help,
+    Hide,
     Quit,
     Find,
     Jump,
@@ -498,8 +499,14 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         desc: "this help",
     },
     DefaultBinding {
-        name: "quit",
+        name: "close_window",
         keys: &["q"],
+        action: Action::Hide,
+        desc: "close the window (fm keeps running; click the Dock icon)",
+    },
+    DefaultBinding {
+        name: "quit",
+        keys: &["Q"],
         action: Action::Quit,
         desc: "quit",
     },

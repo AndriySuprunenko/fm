@@ -249,6 +249,8 @@ pub struct Gui {
     /// How many items each folder in the current listing holds, counted
     /// in the background.
     dir_items: DirItems,
+    /// Set by Q / :q, so the close that follows really quits.
+    quitting: bool,
 }
 
 /// Item counts for the folders in a listing, counted on another thread so
@@ -341,6 +343,7 @@ impl Gui {
             grid_cols: 1,
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
             dir_items: DirItems::default(),
+            quitting: false,
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
@@ -680,7 +683,7 @@ impl Gui {
             }
             Action::CloseTab => {
                 if !app.close_tab() {
-                    app.message = Some("Last tab: press q to quit".into());
+                    app.message = Some("Last tab: q closes the window, Q quits".into());
                 }
             }
             Action::PreviewDown => {
@@ -693,7 +696,8 @@ impl Gui {
             Action::ToggleHidden => app.toggle_hidden(),
             Action::Reload => app.reload(),
             Action::Help => self.show_help = true,
-            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Hide => self.close_window(ctx),
+            Action::Quit => self.quit(ctx),
             Action::SetMark => self.mode = Mode::Mark { set: true },
             Action::GoToMark => self.mode = Mode::Mark { set: false },
             Action::CancelTasks => app.cancel_tasks(),
@@ -1337,7 +1341,7 @@ impl Gui {
             .map_or((line, ""), |(c, a)| (c, a.trim()));
         match cmd {
             "" => {}
-            "q" | "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "q" | "quit" | "qa" | "qall" => self.quit(ctx),
             "cd" => {
                 let target = if arg.is_empty() {
                     home()
@@ -3153,6 +3157,39 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     resp
 }
 
+/// Only the app bundle hides instead of quitting: a bare binary started
+/// from a terminal would otherwise keep the terminal busy with no window.
+fn can_hide() -> bool {
+    cfg!(target_os = "macos") && crate::launched_as_app()
+}
+
+/// Hide fm like ⌘H: background work goes on, and clicking the Dock icon
+/// (or opening fm again) brings the window back as it was.
+#[cfg(target_os = "macos")]
+fn hide_app() {
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hide_app() {}
+
+impl Gui {
+    fn close_window(&mut self, ctx: &Context) {
+        if can_hide() {
+            hide_app();
+        } else {
+            self.quit(ctx);
+        }
+    }
+
+    fn quit(&mut self, ctx: &Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
 impl eframe::App for Gui {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -3186,6 +3223,11 @@ impl eframe::App for Gui {
             } else if self.finder_accept {
                 self.accept_finder();
             }
+        }
+        // The red close button only hides fm, like q; Q, :q and ⌘Q quit.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && can_hide() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            hide_app();
         }
         self.handle_keys(&ctx);
 

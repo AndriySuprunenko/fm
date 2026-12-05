@@ -90,7 +90,7 @@ fn app_icon(as_app: bool) -> egui::IconData {
 }
 
 /// Running from inside `fm.app` (Finder, Dock, Spotlight, `open -a fm`)?
-fn launched_as_app() -> bool {
+pub fn launched_as_app() -> bool {
     std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
 
