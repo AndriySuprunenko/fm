@@ -746,6 +746,38 @@ impl App {
         self.transfer(cb.paths, dest, cb.cut, overwrite);
     }
 
+    /// Eject a disk in the background. Folders on it that are open move
+    /// to your home folder first, so fm doesn't keep the disk busy.
+    pub fn eject(&mut self, disk: PathBuf) {
+        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        if self.cwd.starts_with(&disk) {
+            self.cd(home.clone());
+        }
+        if let Some(o) = &mut self.other {
+            if o.slot.cwd.starts_with(&disk) {
+                o.slot.cwd = home;
+                o.slot.hovered = None;
+                self.reload_other();
+            }
+        }
+        let name = disk.file_name().map_or_else(
+            || disk.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.spawn(format!("Ejecting {name}"), move || {
+            let (summary, errors) = match crate::places::eject(&disk) {
+                Ok(()) => (format!("Ejected {name}"), Vec::new()),
+                Err(e) => (format!("Couldn't eject {name}"), vec![e]),
+            };
+            TaskDone {
+                summary,
+                errors,
+                select: None,
+                record: None,
+            }
+        });
+    }
+
     /// `C` / `M` in the split view: copy or move the marked (or hovered)
     /// files into the other side's folder.
     pub fn send_to_other(&mut self, cut: bool) {

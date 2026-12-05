@@ -33,8 +33,11 @@ pub struct General {
     pub zoom: f32,
     /// Like kitty's option: "no", "titlebar-only" or "yes". Read at startup.
     pub hide_window_decorations: String,
-    /// How files are shown at startup: "columns" or "grid".
+    /// How files are shown at startup: "columns", "grid" or "split".
     pub view: String,
+    /// What the left pane shows: "places" (favorites, bookmarks, disks)
+    /// or "parent" (the parent folder, like yazi).
+    pub left_pane: String,
 }
 
 /// What `general.hide_window_decorations` asks for.
@@ -52,6 +55,8 @@ pub const DECORATION_VALUES: &[&str] = &["no", "titlebar-only", "yes"];
 
 /// ("list" was a separate view for a while; it now means "columns".)
 pub const VIEW_VALUES: &[&str] = &["columns", "grid", "split", "list"];
+
+pub const LEFT_PANE_VALUES: &[&str] = &["places", "parent"];
 
 impl General {
     pub fn decorations(&self) -> Decorations {
@@ -72,6 +77,7 @@ impl Default for General {
             zoom: 1.0,
             hide_window_decorations: "no".into(),
             view: "columns".into(),
+            left_pane: "places".into(),
         }
     }
 }
@@ -233,6 +239,13 @@ impl Config {
                 g.view
             ));
         }
+        if !LEFT_PANE_VALUES.contains(&g.left_pane.as_str()) {
+            w.push(format!(
+                "general.left_pane: expected one of {}, got {:?}",
+                LEFT_PANE_VALUES.join(", "),
+                g.left_pane
+            ));
+        }
         w
     }
 }
@@ -278,6 +291,7 @@ pub fn template() -> String {
 # hide_window_decorations = "no"   # "titlebar-only" (handy with tiling window
 #                                  # managers) or "yes" (no border either);
 #                                  # applies when fm starts
+# left_pane = "places"             # or "parent" (the parent folder, like yazi)
 # view = "columns"                 # or "grid" (icons and thumbnails) or
 #                                  # "split" (two folders side by side);
 #                                  # \\ switches; fm remembers the last one

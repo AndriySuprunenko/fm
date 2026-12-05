@@ -11,6 +11,7 @@ mod line;
 #[cfg(target_os = "macos")]
 mod macos;
 mod ops;
+mod places;
 mod preview;
 mod style;
 mod thumbs;

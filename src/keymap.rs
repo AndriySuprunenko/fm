@@ -38,6 +38,8 @@ pub enum Mode {
     QuickLook,
     /// Typing a path into the path bar (click it, or `<C-l>`).
     GoTo,
+    /// Moving through the Places sidebar (`gp`).
+    Places,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,7 @@ impl Mode {
             Mode::Mark { set: false } => "GO TO MARK",
             Mode::QuickLook => "PREVIEW",
             Mode::GoTo => "GO TO",
+            Mode::Places => "PLACES",
         }
     }
 
@@ -131,6 +134,7 @@ pub enum Action {
     Extract,
     /// Columns → list → grid → columns.
     CycleView,
+    Places,
     SwitchSide,
     SendToOther {
         cut: bool,
@@ -249,6 +253,12 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &["g/"],
         action: Action::GoRoot,
         desc: "go to /",
+    },
+    DefaultBinding {
+        name: "places",
+        keys: &["gp"],
+        action: Action::Places,
+        desc: "places: favorites, bookmarks and disks (e ejects)",
     },
     DefaultBinding {
         name: "toggle_mark",

@@ -189,6 +189,8 @@ enum Click {
     OtherSide(Option<usize>),
     /// Split view: double-click on the other side's entry `i`.
     OtherEnter(usize),
+    /// The eject button of a disk in the Places sidebar.
+    Eject(PathBuf),
 }
 
 /// State of the built-in bulk-rename editor.
@@ -261,6 +263,12 @@ pub struct Gui {
     dir_items: DirItems,
     /// The same for the other side of the split view.
     other_items: DirItems,
+    /// The left pane shows Places instead of the parent folder.
+    left_places: bool,
+    /// The Places sidebar: (when it was read, the list).
+    places: (Instant, Vec<crate::places::Place>),
+    /// The row under the cursor while moving through Places (`gp`).
+    places_cursor: usize,
     /// Re-reads the folders on screen when their files change.
     watcher: crate::watch::Watcher,
     /// When the folders were last re-read because of a change.
@@ -358,6 +366,9 @@ impl Gui {
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
             dir_items: DirItems::default(),
             other_items: DirItems::default(),
+            left_places: true,
+            places: (Instant::now(), Vec::new()),
+            places_cursor: 0,
             watcher: crate::watch::Watcher::new(ctx.clone()),
             last_auto_reload: std::time::Instant::now(),
             quitting: false,
@@ -405,6 +416,7 @@ impl Gui {
             self.config_view = Some(view);
             self.view = view;
         }
+        self.left_places = cfg.general.left_pane != "parent";
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
         let default_syntax = if light {
@@ -511,6 +523,7 @@ impl Gui {
             Mode::Finder => self.on_finder_key(token),
             Mode::Mark { set } => self.on_mark_key(set, token),
             Mode::QuickLook => self.on_quick_look_key(ctx, token),
+            Mode::Places => self.on_places_key(token),
             // The text box gets the keys itself; we only watch for apply/cancel.
             Mode::BulkRename => match token {
                 "<Esc>" => self.finish_bulk(false),
@@ -715,6 +728,12 @@ impl Gui {
             Action::Help => self.show_help = true,
             Action::Hide => self.close_window(ctx),
             Action::Quit => self.quit(ctx),
+            Action::Places => {
+                self.refresh_places(true);
+                let list = &self.places.1;
+                self.places_cursor = crate::places::current(list, &self.app.cwd).unwrap_or(0);
+                self.mode = Mode::Places;
+            }
             Action::SetMark => self.mode = Mode::Mark { set: true },
             Action::GoToMark => self.mode = Mode::Mark { set: false },
             Action::CancelTasks => app.cancel_tasks(),
@@ -1498,6 +1517,7 @@ impl Gui {
                     self.app.select(i);
                 }
             }
+            Click::Eject(p) => self.app.eject(p),
             Click::OtherEnter(i) => {
                 self.app.switch_side();
                 self.app.select(i);
@@ -1857,6 +1877,181 @@ impl Gui {
                     } else if resp.clicked() {
                         click = Some(Click::Select(i));
                     }
+                }
+            });
+        click
+    }
+
+    /// Re-read the Places list every couple of seconds (disks come and
+    /// go), or now when `force`.
+    fn refresh_places(&mut self, force: bool) {
+        if !force && !self.places.1.is_empty() && self.places.0.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        let mut list = crate::places::favorites(&home());
+        list.extend(crate::places::bookmarks(&self.app.bookmarks));
+        list.extend(crate::places::volumes());
+        self.places = (Instant::now(), list);
+        self.places_cursor = self
+            .places_cursor
+            .min(self.places.1.len().saturating_sub(1));
+    }
+
+    fn on_places_key(&mut self, token: &str) {
+        let n = self.places.1.len();
+        match token {
+            "j" | "<Down>" | "<C-n>" if n > 0 => {
+                self.places_cursor = (self.places_cursor + 1).min(n - 1);
+            }
+            "k" | "<Up>" | "<C-p>" => self.places_cursor = self.places_cursor.saturating_sub(1),
+            "g" | "<Home>" => self.places_cursor = 0,
+            "G" | "<End>" => self.places_cursor = n.saturating_sub(1),
+            "<CR>" | "l" | "<Right>" => {
+                if let Some(p) = self.places.1.get(self.places_cursor) {
+                    let path = p.path.clone();
+                    self.mode = Mode::Normal;
+                    self.app.cd(path);
+                    self.scroll_to_cursor = true;
+                }
+            }
+            "e" | "E" => match self.places.1.get(self.places_cursor) {
+                Some(p) if p.ejectable => {
+                    let path = p.path.clone();
+                    self.mode = Mode::Normal;
+                    self.app.eject(path);
+                }
+                Some(p) => self.app.error = Some(format!("{} can't be ejected", p.name)),
+                None => {}
+            },
+            "<Esc>" | "h" | "<Left>" | "q" | "<C-c>" => self.mode = Mode::Normal,
+            _ => {}
+        }
+    }
+
+    /// The Places sidebar: favorites, bookmarks and disks.
+    fn places_pane(&self, ui: &mut Ui) -> Option<Click> {
+        let p = self.colors.palette;
+        let list = &self.places.1;
+        let focused = self.mode == Mode::Places;
+        let here = crate::places::current(list, &self.app.cwd);
+        let mut click = None;
+        ScrollArea::vertical()
+            .id_salt("places")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let mut section = None;
+                for (i, place) in list.iter().enumerate() {
+                    if section != Some(place.section) {
+                        section = Some(place.section);
+                        ui.add_space(if i == 0 { 2.0 } else { 10.0 });
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(place.section.title())
+                                    .size(11.0)
+                                    .strong()
+                                    .color(p.weak),
+                            );
+                        });
+                        ui.add_space(2.0);
+                    }
+                    let (full, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), ROW_HEIGHT),
+                        Sense::click(),
+                    );
+                    let rect = full.shrink2(egui::vec2(4.0, 1.5));
+                    let selected = if focused {
+                        i == self.places_cursor
+                    } else {
+                        Some(i) == here
+                    };
+                    if selected {
+                        let fill = if focused { p.selection } else { p.surface };
+                        ui.painter().rect_filled(rect, 7.0, fill);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, 7.0, p.hover);
+                    }
+                    let text_color = if selected && focused {
+                        p.selection_text
+                    } else {
+                        p.text
+                    };
+                    let icon = egui::Rect::from_center_size(
+                        rect.left_center() + egui::vec2(14.0, 0.0),
+                        egui::vec2(15.0, 15.0),
+                    );
+                    if place.disk {
+                        paint_disk_icon(ui.painter(), icon, self.colors.icon(Kind::Other));
+                    } else {
+                        style::paint_icon(ui.painter(), icon, Kind::Folder, self.colors.dir);
+                    }
+                    // Right side: eject button, free space or bookmark key.
+                    let mut right = rect.right() - 6.0;
+                    if place.ejectable {
+                        let b = egui::Rect::from_center_size(
+                            egui::pos2(right - 9.0, rect.center().y),
+                            egui::vec2(18.0, 18.0),
+                        );
+                        let eb = ui
+                            .interact(b, ui.scope_id().with(("eject", i)), Sense::click())
+                            .on_hover_text(format!("Eject {}", place.name));
+                        if eb.hovered() {
+                            ui.painter().rect_filled(b, 5.0, p.hover);
+                        }
+                        paint_eject_icon(
+                            ui.painter(),
+                            b.center(),
+                            if eb.hovered() { p.text } else { p.weak },
+                        );
+                        if eb.clicked() {
+                            click = Some(Click::Eject(place.path.clone()));
+                        }
+                        right = b.left() - 4.0;
+                    }
+                    let detail = match (place.key, place.free) {
+                        (Some(k), _) => Some(k.to_string()),
+                        (None, Some(bytes)) if !resp.hovered() || !place.ejectable => {
+                            Some(format!("{} free", human_size(bytes)))
+                        }
+                        _ => None,
+                    };
+                    if let Some(d) = detail {
+                        let g = ui.painter().layout_no_wrap(
+                            d,
+                            FontId::monospace(10.5),
+                            if selected && focused {
+                                p.selection_text
+                            } else {
+                                p.weak
+                            },
+                        );
+                        let pos =
+                            egui::pos2(right - g.size().x, rect.center().y - g.size().y / 2.0);
+                        right = pos.x - 6.0;
+                        ui.painter().galley(pos, g, p.weak);
+                    }
+                    let name_left = icon.right() + 8.0;
+                    let g = ui.painter().layout(
+                        place.name.clone(),
+                        FontId::proportional(13.0),
+                        text_color,
+                        (right - name_left).max(10.0),
+                    );
+                    // One line only: long names are cut by the clip rect.
+                    let pos = egui::pos2(name_left, rect.center().y - 8.0);
+                    ui.painter()
+                        .with_clip_rect(egui::Rect::from_min_max(
+                            egui::pos2(name_left, rect.top()),
+                            egui::pos2(right, rect.bottom()),
+                        ))
+                        .galley(pos, g, text_color);
+                    if selected && focused && self.scroll_to_cursor {
+                        resp.scroll_to_me(None);
+                    }
+                    if click.is_none() && resp.clicked() {
+                        click = Some(Click::Cd(place.path.clone()));
+                    }
+                    resp.on_hover_text(tilde(&place.path));
                 }
             });
         click
@@ -2385,6 +2580,7 @@ impl Gui {
                 Mode::Mark { .. } => self.colors.mark,
                 Mode::QuickLook => self.colors.palette.accent,
                 Mode::GoTo => Color32::from_rgb(190, 140, 240),
+                Mode::Places => self.colors.dir,
             };
             egui::Frame::NONE
                 .fill(badge_color)
@@ -2432,6 +2628,11 @@ impl Gui {
                 }
                 Mode::Finder => {
                     ui.label(RichText::new("↑↓ / C-n C-p  move    Enter  go    Esc  close").weak());
+                }
+                Mode::Places => {
+                    ui.label(
+                        RichText::new("j k  move    Enter / l  go    e  eject    Esc  back").weak(),
+                    );
                 }
                 Mode::Mark { set } => {
                     let text = if set {
@@ -3180,6 +3381,40 @@ fn list_date(t: SystemTime) -> Option<String> {
     })
 }
 
+/// A small hard-disk icon for the Places sidebar.
+fn paint_disk_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let body = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2(rect.width(), rect.height() * 0.62),
+    );
+    painter.rect(
+        body,
+        3.0,
+        color.gamma_multiply(0.25),
+        egui::Stroke::new(1.3, color),
+        egui::StrokeKind::Middle,
+    );
+    painter.circle_filled(body.right_center() - egui::vec2(3.5, 0.0), 1.4, color);
+}
+
+/// The eject symbol: a triangle over a bar.
+fn paint_eject_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            c + egui::vec2(0.0, -5.0),
+            c + egui::vec2(5.0, 1.0),
+            c + egui::vec2(-5.0, 1.0),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    painter.rect_filled(
+        egui::Rect::from_min_max(c + egui::vec2(-5.0, 3.0), c + egui::vec2(5.0, 4.6)),
+        0.5,
+        color,
+    );
+}
+
 /// The little pictures on the view switcher, drawn with lines.
 fn paint_view_icon(painter: &egui::Painter, c: egui::Pos2, view: View, color: Color32) {
     let stroke = egui::Stroke::new(1.4, color);
@@ -3489,13 +3724,28 @@ impl eframe::App for Gui {
             self.layout_width = width;
         }
         let [left_frac, right_frac] = self.pane_frac;
-        // The parent folder pane belongs to the columns view only.
-        let left = (self.view == View::Columns).then(|| {
+        // Places shows in every view; the parent folder pane belongs to
+        // the columns view only.
+        if self.left_places {
+            self.refresh_places(false);
+        }
+        let left = (self.left_places || self.view == View::Columns).then(|| {
+            let default = if self.left_places {
+                (width * left_frac).max(170.0)
+            } else {
+                width * left_frac
+            };
             egui::Panel::left("parent")
                 .resizable(true)
-                .default_size(width * left_frac)
+                .default_size(default)
                 .frame(frame(p.side, 4, 6))
-                .show(ui, |ui| clicks.extend(self.parent_pane(ui)))
+                .show(ui, |ui| {
+                    if self.left_places {
+                        clicks.extend(self.places_pane(ui));
+                    } else {
+                        clicks.extend(self.parent_pane(ui));
+                    }
+                })
         });
         let right = (self.view != View::Split).then(|| {
             egui::Panel::right("preview")
