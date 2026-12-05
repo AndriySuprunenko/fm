@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - `q` and the red close button now only close the window: fm keeps running, and clicking its Dock icon brings it back as it was. `Q`, `:q` and `⌘Q` quit.
 - fm keeps its own Dock icon after launch instead of switching to the egui logo.

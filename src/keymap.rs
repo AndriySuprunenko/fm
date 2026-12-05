@@ -920,6 +920,24 @@ mod tests {
     }
 
     #[test]
+    fn q_closes_the_window_and_can_swap_with_quit() {
+        let (km, _) = Keymap::from_config(&HashMap::new(), &[]);
+        let mut p = KeyParser::new(km);
+        assert_eq!(feed_all(&mut p, "q"), Some((Action::Hide, None)));
+        assert_eq!(feed_all(&mut p, "Q"), Some((Action::Quit, None)));
+
+        let user = HashMap::from([
+            ("quit".to_string(), keys(&["q"])),
+            ("close_window".to_string(), keys(&["Q"])),
+        ]);
+        let (km, warnings) = Keymap::from_config(&user, &[]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut p = KeyParser::new(km);
+        assert_eq!(feed_all(&mut p, "q"), Some((Action::Quit, None)));
+        assert_eq!(feed_all(&mut p, "Q"), Some((Action::Hide, None)));
+    }
+
+    #[test]
     fn warns_about_unreachable_sequences() {
         let user = HashMap::from([("quit".to_string(), keys(&["g"]))]);
         let (_, warnings) = Keymap::from_config(&user, &[]);

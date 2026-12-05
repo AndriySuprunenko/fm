@@ -54,6 +54,9 @@ not a terminal app. You never need the mouse, but it still works.
   zoxide ranks them.
 - **Config file:** set your own keymap, colors, syntax theme, pane ratios and
   zoom, and bind shell commands to keys. Changes apply as soon as you save.
+- **Stays running:** like other Mac apps, `q` (or the red button) only
+  closes the window; copies keep going, and the Dock icon brings fm back
+  where you left it. `Q` or `⌘Q` quits.
 - **Tiling-friendly:** hide the title bar (or all window decorations), and the
   panes keep their proportions when a tiling window manager resizes the window.
 
