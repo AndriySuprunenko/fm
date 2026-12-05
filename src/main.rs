@@ -7,6 +7,8 @@ mod fs;
 mod gui;
 mod jump;
 mod keymap;
+#[cfg(target_os = "macos")]
+mod macos;
 mod line;
 mod ops;
 mod preview;

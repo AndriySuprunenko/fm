@@ -3157,28 +3157,17 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     resp
 }
 
-/// Only the app bundle hides instead of quitting: a bare binary started
+/// Only the app bundle keeps running without a window: a bare binary started
 /// from a terminal would otherwise keep the terminal busy with no window.
 fn can_hide() -> bool {
     cfg!(target_os = "macos") && crate::launched_as_app()
 }
 
-/// Hide fm like ⌘H: background work goes on, and clicking the Dock icon
-/// (or opening fm again) brings the window back as it was.
-#[cfg(target_os = "macos")]
-fn hide_app() {
-    if let Some(mtm) = objc2::MainThreadMarker::new() {
-        objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn hide_app() {}
-
 impl Gui {
     fn close_window(&mut self, ctx: &Context) {
         if can_hide() {
-            hide_app();
+            #[cfg(target_os = "macos")]
+            crate::macos::close_window(ctx);
         } else {
             self.quit(ctx);
         }
@@ -3224,10 +3213,10 @@ impl eframe::App for Gui {
                 self.accept_finder();
             }
         }
-        // The red close button only hides fm, like q; Q, :q and ⌘Q quit.
+        // The red close button only closes the window, like q; Q, :q and ⌘Q quit.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && can_hide() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            hide_app();
+            self.close_window(&ctx);
         }
         self.handle_keys(&ctx);
 
