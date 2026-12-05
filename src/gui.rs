@@ -261,6 +261,10 @@ pub struct Gui {
     dir_items: DirItems,
     /// The same for the other side of the split view.
     other_items: DirItems,
+    /// Re-reads the folders on screen when their files change.
+    watcher: crate::watch::Watcher,
+    /// When the folders were last re-read because of a change.
+    last_auto_reload: std::time::Instant,
     /// Set by Q / :q, so the close that follows really quits.
     quitting: bool,
 }
@@ -354,6 +358,8 @@ impl Gui {
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
             dir_items: DirItems::default(),
             other_items: DirItems::default(),
+            watcher: crate::watch::Watcher::new(ctx.clone()),
+            last_auto_reload: std::time::Instant::now(),
             quitting: false,
         };
         let (cfg, warnings) = config::load();
@@ -1856,6 +1862,29 @@ impl Gui {
         click
     }
 
+    /// Re-read the folders on screen when files in them changed, at most
+    /// a few times a second so a big copy doesn't make fm busy.
+    fn auto_reload(&mut self, ctx: &Context) {
+        let mut dirs: Vec<&Path> = vec![&self.app.cwd];
+        if let (View::Split, Some(o)) = (self.view, &self.app.other) {
+            if o.cwd() != self.app.cwd {
+                dirs.push(o.cwd());
+            }
+        }
+        self.watcher.watch(&dirs);
+        let wait = Duration::from_millis(250);
+        let since = self.last_auto_reload.elapsed();
+        if since < wait {
+            // Too soon: look again once the wait is over.
+            ctx.request_repaint_after(wait - since);
+            return;
+        }
+        if self.watcher.take_changed() {
+            self.last_auto_reload = std::time::Instant::now();
+            self.app.reload();
+        }
+    }
+
     /// The split view: two folders side by side. The side with the cursor
     /// is the live one (`current_pane`); `w` or a click moves to the other.
     fn split_panes(&mut self, ui: &mut Ui) -> Vec<Click> {
@@ -2989,7 +3018,11 @@ fn list_header(ui: &mut Ui, colors: &Colors, sort: crate::fs::Sort) -> Option<cr
     for (by, label, x, align, xs) in cols {
         let area = egui::Rect::from_x_y_ranges(xs, rect.y_range());
         let resp = ui
-            .interact(area, ui.scope_id().with(("list_header", label)), Sense::click())
+            .interact(
+                area,
+                ui.scope_id().with(("list_header", label)),
+                Sense::click(),
+            )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let active = sort.by == by;
         let color = if active || resp.hovered() {
@@ -3391,6 +3424,7 @@ impl eframe::App for Gui {
         if self.view == View::Split {
             self.app.ensure_other();
         }
+        self.auto_reload(&ctx);
         self.dir_items
             .update(&self.app.cwd, &self.app.entries, self.app.show_hidden, &ctx);
         if let (View::Split, Some(o)) = (self.view, &self.app.other) {

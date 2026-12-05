@@ -15,6 +15,7 @@ mod preview;
 mod style;
 mod thumbs;
 mod undo;
+mod watch;
 
 use std::path::PathBuf;
 
