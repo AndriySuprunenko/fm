@@ -9,7 +9,7 @@ not a terminal app. You never need the mouse, but it still works.
 
 📖 **Documentation: [the wiki](https://github.com/AndriySuprunenko/fm/wiki)**
 
-![fm: parent folder, current folder and a syntax-highlighted preview](docs/screenshots/main.png)
+![fm: parent folder, current folder with Modified / Size / Kind columns, and a syntax-highlighted preview](docs/screenshots/main.png)
 
 ## Features
 
@@ -61,12 +61,16 @@ not a terminal app. You never need the mouse, but it still works.
 
 | | |
 |---|---|
+| ![Grid view with thumbnails](docs/screenshots/grid.png) | ![Big preview](docs/screenshots/quicklook.png) |
+| **Grid view (`\`):** tiles with image and Quick Look thumbnails | **Big preview (`Space`):** `j` / `k` go through the files |
 | ![Fuzzy find](docs/screenshots/find.png) | ![Jump to a recent folder](docs/screenshots/jump.png) |
 | **Fuzzy find (`z`):** matched letters are highlighted | **Jump (`Z`):** recent folders ranked by frecency |
 | ![Bookmarks](docs/screenshots/marks.png) | ![Visual mode selection](docs/screenshots/select.png) |
 | **Bookmarks (`'`):** folder plus the file under the cursor | **Visual mode (`v`):** select a range, then yank or cut |
+| ![Type a path](docs/screenshots/goto.png) | ![Archive preview](docs/screenshots/archive.png) |
+| **Type a path (`Ctrl-L`):** `Tab` completes folder names | **Archives:** the contents as a tree; `E` extracts |
 | ![Image preview](docs/screenshots/image.png) | |
-| **Image preview** | |
+| **Image preview** with size and pixel dimensions | |
 
 ## Install
 

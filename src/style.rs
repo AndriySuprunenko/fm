@@ -242,6 +242,9 @@ impl Kind {
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_uppercase);
+        if let Some(name) = ext.as_deref().and_then(well_known) {
+            return name.into();
+        }
         let noun = match self {
             Kind::Folder => return "Folder".into(),
             Kind::Image => "image",
@@ -257,6 +260,35 @@ impl Kind {
             None => "File".into(),
         }
     }
+}
+
+/// Proper names for common file types, by upper-case extension.
+fn well_known(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "RS" => "Rust source",
+        "PY" => "Python script",
+        "JS" | "MJS" | "CJS" => "JavaScript",
+        "TS" | "TSX" => "TypeScript",
+        "JSX" => "JavaScript (JSX)",
+        "GO" => "Go source",
+        "C" => "C source",
+        "H" | "HPP" => "C header",
+        "CPP" | "CC" | "CXX" => "C++ source",
+        "SWIFT" => "Swift source",
+        "JAVA" => "Java source",
+        "KT" => "Kotlin source",
+        "RB" => "Ruby script",
+        "PHP" => "PHP script",
+        "LUA" => "Lua script",
+        "SH" | "BASH" | "ZSH" | "FISH" => "Shell script",
+        "HTML" | "HTM" => "HTML page",
+        "CSS" | "SCSS" => "Stylesheet",
+        "MD" | "MARKDOWN" => "Markdown",
+        "TXT" => "Plain text",
+        "PDF" => "PDF document",
+        "LOCK" => "Lock file",
+        _ => return None,
+    })
 }
 
 /// Paint a small folder or page icon filling `rect` (about 16 × 16 points).
