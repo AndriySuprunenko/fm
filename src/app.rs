@@ -141,7 +141,7 @@ impl App {
             large_preview: None,
             large_requested: u64::MAX,
             show_hidden: false,
-            sort: fs::Sort::default(),
+            sort: fs::Sort::load(),
             error: None,
             message: None,
             clipboard: None,
@@ -532,6 +532,7 @@ impl App {
         } else {
             fs::Sort { by, reverse: false }
         };
+        self.sort.save();
         self.reload();
         let dir = if self.sort.reverse { ", reversed" } else { "" };
         self.message = Some(format!("Sorted by {}{dir}", by.name()));

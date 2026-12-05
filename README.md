@@ -134,7 +134,7 @@ Press `?` inside fm to see the full list, including your own changes.
 | `Ctrl-c` | cancel running copies / moves |
 | `.` | show / hide hidden files |
 | `\` | switch view: columns or grid |
-| `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses |
+| `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses; remembered |
 | `R` | reload |
 | `:` | command line |
 | `?` / `q` | help / quit |

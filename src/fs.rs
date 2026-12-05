@@ -93,6 +93,44 @@ pub struct Sort {
     pub reverse: bool,
 }
 
+impl Sort {
+    /// "size", "modified reverse" …
+    fn to_line(self) -> String {
+        let rev = if self.reverse { " reverse" } else { "" };
+        format!("{}{rev}\n", self.by.name())
+    }
+
+    fn from_line(line: &str) -> Option<Sort> {
+        let mut words = line.split_whitespace();
+        let by = SortBy::named(words.next()?)?;
+        Some(Sort {
+            by,
+            reverse: words.next() == Some("reverse"),
+        })
+    }
+
+    fn file() -> Option<PathBuf> {
+        Some(crate::jump::data_dir()?.join("sort"))
+    }
+
+    /// The order fm used last time (name if there is none).
+    pub fn load() -> Sort {
+        Sort::file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| Sort::from_line(&s))
+            .unwrap_or_default()
+    }
+
+    /// Remember this order for next time. Failing to save is harmless.
+    pub fn save(self) {
+        let Some(file) = Sort::file() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, self.to_line());
+    }
+}
+
 /// Sort a listing; folders first, ties broken by name.
 pub fn sort(entries: &mut [Entry], sort: Sort) {
     if sort == Sort::default() {
@@ -151,6 +189,17 @@ mod tests {
 
     fn names(v: &[Entry]) -> Vec<&str> {
         v.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn sort_round_trips_as_text() {
+        for by in SortBy::ALL {
+            for reverse in [false, true] {
+                let s = Sort { by, reverse };
+                assert_eq!(Sort::from_line(&s.to_line()), Some(s));
+            }
+        }
+        assert_eq!(Sort::from_line("nonsense"), None);
     }
 
     #[test]
