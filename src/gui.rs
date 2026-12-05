@@ -114,15 +114,18 @@ pub enum View {
     Columns,
     /// Big icons and thumbnails in a grid, and the preview.
     Grid,
+    /// Two folders side by side, to copy and move between them.
+    Split,
 }
 
 impl View {
-    const ALL: [View; 2] = [View::Grid, View::Columns];
+    const ALL: [View; 3] = [View::Grid, View::Columns, View::Split];
 
     fn named(name: &str) -> Option<View> {
         match name {
             "columns" | "column" | "c" | "list" | "l" => Some(View::Columns),
             "grid" | "icons" | "g" => Some(View::Grid),
+            "split" | "dual" | "s" => Some(View::Split),
             _ => None,
         }
     }
@@ -131,6 +134,7 @@ impl View {
         match self {
             View::Columns => "columns",
             View::Grid => "grid",
+            View::Split => "split",
         }
     }
 
@@ -155,7 +159,8 @@ impl View {
     fn next(self) -> View {
         match self {
             View::Columns => View::Grid,
-            View::Grid => View::Columns,
+            View::Grid => View::Split,
+            View::Split => View::Columns,
         }
     }
 }
@@ -179,6 +184,11 @@ enum Click {
     Sort(crate::fs::SortBy),
     /// The empty part of the path bar: start typing a path.
     EditPath,
+    /// Split view: a click on the other side moves the cursor there, onto
+    /// entry `Some(i)` (or keeps its cursor for a click on its header).
+    OtherSide(Option<usize>),
+    /// Split view: double-click on the other side's entry `i`.
+    OtherEnter(usize),
 }
 
 /// State of the built-in bulk-rename editor.
@@ -249,6 +259,8 @@ pub struct Gui {
     /// How many items each folder in the current listing holds, counted
     /// in the background.
     dir_items: DirItems,
+    /// The same for the other side of the split view.
+    other_items: DirItems,
     /// Set by Q / :q, so the close that follows really quits.
     quitting: bool,
 }
@@ -264,18 +276,16 @@ struct DirItems {
 }
 
 impl DirItems {
-    fn update(&mut self, app: &App, ctx: &Context) {
-        let key = (app.cwd.clone(), app.entries.len(), app.show_hidden);
+    fn update(&mut self, dir: &Path, entries: &[Entry], hidden: bool, ctx: &Context) {
+        let key = (dir.to_path_buf(), entries.len(), hidden);
         if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
             self.counts.clear();
-            let dirs: Vec<PathBuf> = app
-                .entries
+            let dirs: Vec<PathBuf> = entries
                 .iter()
                 .filter(|e| e.is_dir)
                 .map(|e| e.path.clone())
                 .collect();
-            let hidden = app.show_hidden;
             let (tx, rx) = std::sync::mpsc::channel();
             self.rx = Some(rx);
             let ctx = ctx.clone();
@@ -343,6 +353,7 @@ impl Gui {
             grid_cols: 1,
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
             dir_items: DirItems::default(),
+            other_items: DirItems::default(),
             quitting: false,
         };
         let (cfg, warnings) = config::load();
@@ -705,7 +716,23 @@ impl Gui {
             Action::Redo => (0..n).for_each(|_| app.redo()),
             Action::Extract => app.extract(),
             Action::CycleView => {} // handled above
-            Action::EditPath => {}  // handled above
+            Action::SwitchSide => {
+                if self.view == View::Split {
+                    app.switch_side();
+                    self.scroll_to_cursor = true;
+                } else {
+                    app.message =
+                        Some("w switches sides in the split view (\\ or :view split)".into());
+                }
+            }
+            Action::SendToOther { cut } => {
+                if self.view == View::Split {
+                    app.send_to_other(cut);
+                } else {
+                    app.error = Some("C / M copy or move to the other side of the split view (\\ or :view split)".into());
+                }
+            }
+            Action::EditPath => {} // handled above
             Action::Sort(by) => app.sort_by(by),
             Action::SortReverse => app.sort_by(app.sort.by),
             Action::QuickLook => {
@@ -1415,7 +1442,7 @@ impl Gui {
             "view" => match View::named(arg) {
                 Some(v) => self.set_view(v),
                 None if arg.is_empty() => self.set_view(self.view.next()),
-                None => self.app.error = Some("usage: :view columns | list | grid".into()),
+                None => self.app.error = Some("usage: :view columns | grid | split".into()),
             },
             "config" => self.open_config(),
             "source" => self.reload_config(ctx),
@@ -1459,6 +1486,17 @@ impl Gui {
             Click::View(v) => self.set_view(v),
             Click::Sort(by) => self.app.sort_by(by),
             Click::EditPath => self.start_goto(),
+            Click::OtherSide(i) => {
+                self.app.switch_side();
+                if let Some(i) = i {
+                    self.app.select(i);
+                }
+            }
+            Click::OtherEnter(i) => {
+                self.app.switch_side();
+                self.app.select(i);
+                self.app.enter();
+            }
         }
         if matches!(self.mode, Mode::Visual { .. }) {
             self.mode = Mode::Normal;
@@ -1468,6 +1506,9 @@ impl Gui {
 
     fn set_view(&mut self, view: View) {
         self.view = view;
+        if view == View::Split {
+            self.app.ensure_other();
+        }
         view.save();
         self.layout_width = 0.0; // lay the panes out again
         self.scroll_to_cursor = true;
@@ -1785,7 +1826,7 @@ impl Gui {
                 });
             return click;
         }
-        let list = self.view == View::Columns;
+        let list = matches!(self.view, View::Columns | View::Split);
         if list {
             if let Some(by) = list_header(ui, &self.colors, app.sort) {
                 click = Some(Click::Sort(by));
@@ -1809,6 +1850,153 @@ impl Gui {
                         click = Some(Click::Enter);
                     } else if resp.clicked() {
                         click = Some(Click::Select(i));
+                    }
+                }
+            });
+        click
+    }
+
+    /// The split view: two folders side by side. The side with the cursor
+    /// is the live one (`current_pane`); `w` or a click moves to the other.
+    fn split_panes(&mut self, ui: &mut Ui) -> Vec<Click> {
+        let mut clicks = Vec::new();
+        let gap = 10.0;
+        let size = egui::vec2(
+            ((ui.available_width() - gap) / 2.0).max(50.0),
+            ui.available_height(),
+        );
+        let origin = ui.cursor().min;
+        for left in [true, false] {
+            let live = left == self.app.active_left;
+            let x = if left { 0.0 } else { size.x + gap };
+            let rect = egui::Rect::from_min_size(origin + egui::vec2(x, 0.0), size);
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min))
+                    .id_salt(("split", left)),
+            );
+            let dir = if live {
+                self.app.cwd.clone()
+            } else {
+                self.app
+                    .other
+                    .as_ref()
+                    .map(|o| o.cwd().to_path_buf())
+                    .unwrap_or_default()
+            };
+            if self.split_title(&mut child, &dir, live) && !live {
+                clicks.push(Click::OtherSide(None));
+            }
+            if live {
+                clicks.extend(self.current_pane(&mut child));
+            } else {
+                clicks.extend(self.other_pane(&mut child));
+            }
+        }
+        ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+            origin,
+            egui::vec2(size.x * 2.0 + gap, size.y),
+        ));
+        clicks
+    }
+
+    /// The folder name above each side of the split view; the live side's
+    /// is highlighted. Returns true when clicked.
+    fn split_title(&self, ui: &mut Ui, dir: &Path, live: bool) -> bool {
+        let p = self.colors.palette;
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+        let fill = if live {
+            p.surface
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect(
+            rect,
+            7.0,
+            fill,
+            egui::Stroke::new(1.0, if live { p.accent } else { p.border }),
+            egui::StrokeKind::Inside,
+        );
+        let name = tilde(dir);
+        let color = if live { p.text } else { p.weak };
+        let galley = ui.painter().layout(
+            name,
+            egui::FontId::proportional(13.0),
+            color,
+            rect.width() - 20.0,
+        );
+        let pos = egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+        ui.add_space(4.0);
+        resp.on_hover_cursor(if live {
+            egui::CursorIcon::Default
+        } else {
+            egui::CursorIcon::PointingHand
+        })
+        .clicked()
+    }
+
+    /// The split view's other side: a plain list; clicking it moves there.
+    fn other_pane(&self, ui: &mut Ui) -> Option<Click> {
+        let o = self.app.other.as_ref()?;
+        if o.entries.is_empty() {
+            let text = match &o.error {
+                Some(e) => e.clone(),
+                None => "empty folder".into(),
+            };
+            ui.centered_and_justified(|ui| ui.label(RichText::new(text).weak().italics()));
+            return None;
+        }
+        let mut click = None;
+        if let Some(by) = list_header(ui, &self.colors, self.app.sort) {
+            click = Some(Click::Sort(by));
+        }
+        let clip: Option<(HashSet<&Path>, bool)> = self
+            .app
+            .clipboard
+            .as_ref()
+            .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut));
+        ScrollArea::vertical()
+            .id_salt("other")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, e) in o.entries.iter().enumerate() {
+                    let style = RowStyle {
+                        selected: i == o.cursor,
+                        active: false,
+                        marked: self.app.is_marked(&e.path),
+                        show_size: true,
+                        clip: clip
+                            .as_ref()
+                            .and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
+                        indent: 0.0,
+                        list: true,
+                        stripe: i % 2 == 1,
+                        items: e
+                            .is_dir
+                            .then(|| self.other_items.counts.get(&e.path).copied())
+                            .flatten(),
+                    };
+                    let resp = entry_row(ui, e, style, &self.colors);
+                    if style.selected {
+                        // Where the cursor lands after `w`: outlined, so it
+                        // stands out from the striped rows.
+                        ui.painter().rect_stroke(
+                            resp.rect.shrink2(egui::vec2(4.0, 1.5)),
+                            7.0,
+                            egui::Stroke::new(1.0, self.colors.palette.selection),
+                            egui::StrokeKind::Inside,
+                        );
+                        if self.scroll_to_cursor {
+                            resp.scroll_to_me(None);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        click = Some(Click::OtherEnter(i));
+                    } else if resp.clicked() {
+                        click = Some(Click::OtherSide(Some(i)));
                     }
                 }
             });
@@ -2481,7 +2669,7 @@ impl Gui {
                             (":<N>", "go to line N"),
                             (":hidden", "toggle hidden files"),
                             (":sort name|modified|size|kind|reverse", "sort the folder"),
-                            (":view [columns|list|grid]", "how files are shown"),
+                            (":view [columns|grid|split]", "how files are shown"),
                             (":tabnew [path]", "open a tab (here or at path)"),
                             (":tabclose", "close tab"),
                             (":config", "edit the config file"),
@@ -2801,11 +2989,7 @@ fn list_header(ui: &mut Ui, colors: &Colors, sort: crate::fs::Sort) -> Option<cr
     for (by, label, x, align, xs) in cols {
         let area = egui::Rect::from_x_y_ranges(xs, rect.y_range());
         let resp = ui
-            .interact(
-                area,
-                egui::Id::unique(("list_header", label)),
-                Sense::click(),
-            )
+            .interact(area, ui.id().with(("list_header", label)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let active = sort.by == by;
         let color = if active || resp.hovered() {
@@ -2973,6 +3157,13 @@ fn paint_view_icon(painter: &egui::Painter, c: egui::Pos2, view: View, color: Co
                     c + egui::vec2(dx * 3.6, dy * 3.6),
                     egui::vec2(5.4, 5.4),
                 );
+                painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            }
+        }
+        View::Split => {
+            for dx in [-4.0, 4.0] {
+                let r =
+                    egui::Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(6.6, 12.0));
                 painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
             }
         }
@@ -3197,7 +3388,15 @@ impl eframe::App for Gui {
         }
         self.app.poll_previews();
         self.thumbs.poll(&ctx);
-        self.dir_items.update(&self.app, &ctx);
+        if self.view == View::Split {
+            self.app.ensure_other();
+        }
+        self.dir_items
+            .update(&self.app.cwd, &self.app.entries, self.app.show_hidden, &ctx);
+        if let (View::Split, Some(o)) = (self.view, &self.app.other) {
+            self.other_items
+                .update(o.cwd(), &o.entries, self.app.show_hidden, &ctx);
+        }
         self.watch_config(&ctx);
         // Wake once a second even when idle, so a saved config applies
         // while your editor is still in front.
@@ -3264,7 +3463,7 @@ impl eframe::App for Gui {
                 .frame(frame(p.side, 4, 6))
                 .show(ui, |ui| clicks.extend(self.parent_pane(ui)))
         });
-        let right = Some(()).map(|()| {
+        let right = (self.view != View::Split).then(|| {
             egui::Panel::right("preview")
                 .resizable(true)
                 .default_size(width * right_frac)
@@ -3289,9 +3488,15 @@ impl eframe::App for Gui {
                     View::Grid => {
                         (ui.available_height() / TILE_H).max(1.0) as usize * self.grid_cols
                     }
+                    // header row (split: plus the folder title)
+                    View::Split => ((ui.available_height() - 60.0) / ROW_HEIGHT).max(1.0) as usize,
                     _ => (ui.available_height() / ROW_HEIGHT) as usize,
                 };
-                clicks.extend(self.current_pane(ui));
+                if self.view == View::Split {
+                    clicks.extend(self.split_panes(ui));
+                } else {
+                    clicks.extend(self.current_pane(ui));
+                }
             });
         self.page_rows = rows;
 

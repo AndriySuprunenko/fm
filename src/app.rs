@@ -72,6 +72,22 @@ pub struct TaskInfo<'a> {
     pub cancelling: bool,
 }
 
+/// The second folder of the split view: the side without the cursor.
+/// Its tab state is kept like a background tab's, plus its listing so it
+/// can be drawn. `w` swaps it with the live side.
+pub struct OtherSide {
+    slot: TabSlot,
+    pub entries: Vec<Entry>,
+    pub cursor: usize,
+    pub error: Option<String>,
+}
+
+impl OtherSide {
+    pub fn cwd(&self) -> &Path {
+        &self.slot.cwd
+    }
+}
+
 /// Saved state of a tab that is not on screen. The active tab's state
 /// lives directly in `App`; switching tabs swaps it in and out.
 #[derive(Default)]
@@ -121,6 +137,11 @@ pub struct App {
     pub history: undo::History,
     /// `m` / `'` marks.
     pub bookmarks: Bookmarks,
+    /// The other folder of the split view, once it has been opened.
+    pub other: Option<OtherSide>,
+    /// In the split view, whether the live side (with the cursor) is the
+    /// left one.
+    pub active_left: bool,
 }
 
 const PREVIEW_CACHE_SIZE: usize = 64;
@@ -155,6 +176,8 @@ impl App {
             jumps: JumpDb::load(),
             history: undo::History::default(),
             bookmarks: Bookmarks::load(),
+            other: None,
+            active_left: true,
         };
         app.jumps.visit(&app.cwd);
         app.reload();
@@ -194,6 +217,69 @@ impl App {
             }
         }
         self.update_preview();
+        self.reload_other();
+    }
+
+    /// Re-read the split view's other folder, keeping its cursor on the
+    /// same file.
+    fn reload_other(&mut self) {
+        let (show_hidden, sort) = (self.show_hidden, self.sort);
+        let Some(o) = &mut self.other else { return };
+        let keep = o
+            .entries
+            .get(o.cursor)
+            .map(|e| e.path.clone())
+            .or(o.slot.hovered.take());
+        match fs::read_dir(&o.slot.cwd, show_hidden) {
+            Ok(mut entries) => {
+                fs::sort(&mut entries, sort);
+                o.entries = entries;
+                o.error = None;
+            }
+            Err(e) => {
+                o.entries.clear();
+                o.error = Some(e.to_string());
+            }
+        }
+        o.cursor = keep
+            .and_then(|p| o.entries.iter().position(|e| e.path == p))
+            .unwrap_or(o.cursor)
+            .min(o.entries.len().saturating_sub(1));
+    }
+
+    /// Open the split view's other side the first time: the same folder.
+    pub fn ensure_other(&mut self) {
+        if self.other.is_none() {
+            self.other = Some(OtherSide {
+                slot: TabSlot {
+                    cwd: self.cwd.clone(),
+                    hovered: self.hovered().map(|e| e.path.clone()),
+                    ..Default::default()
+                },
+                entries: Vec::new(),
+                cursor: 0,
+                error: None,
+            });
+            self.reload_other();
+        }
+    }
+
+    /// `w`: move the cursor to the other side of the split view.
+    pub fn switch_side(&mut self) {
+        let Some(mut other) = self.other.take() else {
+            return;
+        };
+        other.slot.hovered = other.entries.get(other.cursor).map(|e| e.path.clone());
+        let live = self.save_tab();
+        self.load_tab(other.slot);
+        self.other = Some(OtherSide {
+            slot: live,
+            entries: Vec::new(),
+            cursor: 0,
+            error: None,
+        });
+        self.active_left = !self.active_left;
+        self.reload_other();
     }
 
     /// Refresh the info header and preview for the hovered entry.
@@ -657,6 +743,32 @@ impl App {
             self.clipboard = None; // the files are about to move
         }
         let dest = self.cwd.clone();
+        self.transfer(cb.paths, dest, cb.cut, overwrite);
+    }
+
+    /// `C` / `M` in the split view: copy or move the marked (or hovered)
+    /// files into the other side's folder.
+    pub fn send_to_other(&mut self, cut: bool) {
+        let Some(dest) = self.other.as_ref().map(|o| o.slot.cwd.clone()) else {
+            self.error = Some("open the split view first (\\ or :view split)".into());
+            return;
+        };
+        if dest == self.cwd {
+            self.error = Some("both sides show the same folder".into());
+            return;
+        }
+        let paths = self.targets();
+        if paths.is_empty() {
+            return;
+        }
+        self.clear_marks();
+        self.transfer(paths, dest, cut, false);
+    }
+
+    /// Copy (or move, when `cut`) `paths` into `dest` in the background,
+    /// with progress, cancelling and undo.
+    fn transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, cut: bool, overwrite: bool) {
+        let cb = Clipboard { paths, cut };
         let n = cb.paths.len();
         let label = format!(
             "{} {}",

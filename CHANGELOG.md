@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Split view**: two folders side by side, a third choice in the view switcher (`\`, `:view split`). `w` or a click moves to the other side; `C` / `M` copy or move the marked (or hovered) files there, with progress and undo.
+
 ## 0.2.2
 
 - `q` now closes just the window instead of hiding the app, so AeroSpace (and other tiling managers) no longer jump to another workspace, and fm's window doesn't come back by itself when you switch workspaces. The Dock icon, Spotlight or `open -a fm` bring it back.

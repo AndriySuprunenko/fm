@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{class, define_class, msg_send, sel, AllocAnyThread};
+use objc2::{AllocAnyThread, class, define_class, msg_send, sel};
 use objc2_app_kit::NSApplication;
 use objc2_foundation::MainThreadMarker;
 
@@ -36,7 +36,9 @@ define_class!(
 
 /// Take fm's window off screen; fm keeps running.
 pub fn close_window(ctx: &eframe::egui::Context) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     listen_for_reopen(ctx);
     for window in NSApplication::sharedApplication(mtm).windows() {
         if window.isVisible() {
@@ -47,7 +49,9 @@ pub fn close_window(ctx: &eframe::egui::Context) {
 
 /// Bring the window back, in front and focused.
 fn show_window() {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     let app = NSApplication::sharedApplication(mtm);
     for window in app.windows() {
         if !window.isVisible() && window.canBecomeMainWindow() {

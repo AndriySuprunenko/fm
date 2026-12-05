@@ -131,6 +131,10 @@ pub enum Action {
     Extract,
     /// Columns → list → grid → columns.
     CycleView,
+    SwitchSide,
+    SendToOther {
+        cut: bool,
+    },
     /// Type a path in the path bar.
     EditPath,
     /// Sort by this (again: reverse).
@@ -448,7 +452,25 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         name: "cycle_view",
         keys: &["\\"],
         action: Action::CycleView,
-        desc: "switch view: columns, list, grid",
+        desc: "switch view: columns, grid, split",
+    },
+    DefaultBinding {
+        name: "switch_side",
+        keys: &["w"],
+        action: Action::SwitchSide,
+        desc: "split view: go to the other side",
+    },
+    DefaultBinding {
+        name: "copy_to_other",
+        keys: &["C"],
+        action: Action::SendToOther { cut: false },
+        desc: "split view: copy marked / hovered to the other side",
+    },
+    DefaultBinding {
+        name: "move_to_other",
+        keys: &["M"],
+        action: Action::SendToOther { cut: true },
+        desc: "split view: move marked / hovered to the other side",
     },
     DefaultBinding {
         name: "sort_name",

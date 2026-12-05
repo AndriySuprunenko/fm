@@ -51,7 +51,7 @@ pub enum Decorations {
 pub const DECORATION_VALUES: &[&str] = &["no", "titlebar-only", "yes"];
 
 /// ("list" was a separate view for a while; it now means "columns".)
-pub const VIEW_VALUES: &[&str] = &["columns", "grid", "list"];
+pub const VIEW_VALUES: &[&str] = &["columns", "grid", "split", "list"];
 
 impl General {
     pub fn decorations(&self) -> Decorations {
@@ -278,7 +278,8 @@ pub fn template() -> String {
 # hide_window_decorations = "no"   # "titlebar-only" (handy with tiling window
 #                                  # managers) or "yes" (no border either);
 #                                  # applies when fm starts
-# view = "columns"                 # or "grid" (icons and thumbnails);
+# view = "columns"                 # or "grid" (icons and thumbnails) or
+#                                  # "split" (two folders side by side);
 #                                  # \\ switches; fm remembers the last one
 
 [theme]
