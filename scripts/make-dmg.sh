@@ -167,8 +167,11 @@ if ((publish)); then
     tag="v$version"
     step "Publishing $dmg to GitHub release $tag"
     notes=$(mktemp)
+    # This version's section of CHANGELOG.md, if there is one.
+    changes=$(awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md 2>/dev/null | sed 's/^### /## /')
     cat >"$notes" <<EOF
 Test build of fm $version for macOS 11 or newer (Apple silicon and Intel).
+$changes
 
 ## Install
 

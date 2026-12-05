@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.2.0
+
+### New
+
+- **Undo and redo** (`u` / `Ctrl-r`) for trash, move, rename, bulk rename, copy, create and extract. Trashed files come back from the Trash.
+- **Big preview** (`Space`): the preview fills the window, with sharp images, a details card and `j` / `k` to go through files.
+- **Archives**: zip, tar (gz, bz2, xz, zst), 7z, rar and more show their contents as a tree in the preview; `E` extracts them.
+- **Grid view** (`\`): tiles with thumbnails for images, PDFs and videos. `h` `j` `k` `l` move between tiles.
+- **Folder details**: the current folder shows Modified, Size and Kind columns, with item counts for folders.
+- **Sorting** by name, date, size or kind (`on` `om` `os` `ok`, `or` reverses, or click a column title). fm remembers the order and the view.
+- **Type a path**: click the path bar or press `Ctrl-L` / `⌘L`; `Tab` completes folder names.
+- **New look**: an ink-blue dark theme (plus light and classic), rounded rows, colored file-type icons, a details card under the preview, and free disk space in the status bar.
+- The macOS title bar now takes the theme's color, like Ghostty.
+
+### Fixed
+
+- Moving files to the Trash failed with a permission error for some folders (for example a Desktop synced with iCloud Drive).
+
+## 0.1.0
+
+First test build: three panes with vim keys, fuzzy find (`z`), frecency jump (`Z`), bookmarks, tabs, visual mode, yank / cut / paste with progress, bulk rename, previews and a TOML config.
