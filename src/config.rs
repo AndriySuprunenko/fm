@@ -279,7 +279,7 @@ pub fn template() -> String {
 #                                  # managers) or "yes" (no border either);
 #                                  # applies when fm starts
 # view = "columns"                 # or "grid" (icons and thumbnails);
-#                                  # \\ switches while fm runs
+#                                  # \\ switches; fm remembers the last one
 
 [theme]
 # mode = "dark"             # or "light", or "classic" (the original grey look)

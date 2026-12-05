@@ -161,7 +161,7 @@ editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
 ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1
 hide_window_decorations = "titlebar-only"   # or "yes"; applies at startup
-view = "grid"           # or "columns" (default)
+view = "grid"           # first-run view; after that fm remembers yours
 
 [theme]
 mode = "dark"           # or "light", or "classic"

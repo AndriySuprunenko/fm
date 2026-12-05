@@ -134,6 +134,24 @@ impl View {
         }
     }
 
+    fn file() -> Option<PathBuf> {
+        Some(crate::jump::data_dir()?.join("view"))
+    }
+
+    /// The view fm was in when it last changed, if any.
+    fn load() -> Option<View> {
+        View::named(std::fs::read_to_string(View::file()?).ok()?.trim())
+    }
+
+    /// Remember the view for next time. Failing to save is harmless.
+    fn save(self) {
+        let Some(file) = View::file() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, format!("{}\n", self.name()));
+    }
+
     fn next(self) -> View {
         match self {
             View::Columns => View::Grid,
@@ -324,6 +342,10 @@ impl Gui {
         };
         let (cfg, warnings) = config::load();
         gui.apply_config(&ctx, cfg, warnings);
+        // The view you last used beats the config's startup view.
+        if let Some(view) = View::load() {
+            gui.view = view;
+        }
         gui
     }
 
@@ -1351,6 +1373,7 @@ impl Gui {
 
     fn set_view(&mut self, view: View) {
         self.view = view;
+        view.save();
         self.layout_width = 0.0; // lay the panes out again
         self.scroll_to_cursor = true;
     }
