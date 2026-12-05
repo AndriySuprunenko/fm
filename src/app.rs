@@ -94,6 +94,10 @@ pub struct App {
     pub info: Option<FileInfo>,
     previewer: Previewer,
     preview_cache: HashMap<PathBuf, (Stamp, Arc<Preview>)>,
+    /// High-resolution image for the big preview: (preview id, image).
+    pub large_preview: Option<(u64, Arc<Preview>)>,
+    /// Preview id a high-resolution image was last asked for.
+    large_requested: u64,
     pub show_hidden: bool,
     pub error: Option<String>,
     /// Non-error feedback such as "Yanked 3 items".
@@ -132,6 +136,8 @@ impl App {
             info: None,
             previewer: Previewer::new(),
             preview_cache: HashMap::new(),
+            large_preview: None,
+            large_requested: u64::MAX,
             show_hidden: false,
             error: None,
             message: None,
@@ -212,6 +218,21 @@ impl App {
         self.previewer.request(self.preview_id, path);
     }
 
+    /// For the big preview: ask for a sharper copy of the hovered image if
+    /// the normal preview was scaled down. Cheap to call every frame.
+    pub fn want_large_preview(&mut self) {
+        if self.large_requested == self.preview_id {
+            return;
+        }
+        let Preview::Image { width, height, original, .. } = &*self.preview else { return };
+        if original.0 <= *width && original.1 <= *height {
+            return; // already full size
+        }
+        let Some(path) = self.hovered().map(|e| e.path.clone()) else { return };
+        self.large_requested = self.preview_id;
+        self.previewer.request_large(self.preview_id, path);
+    }
+
     /// Change the preview highlighting theme and redo the preview.
     pub fn set_syntax_theme(&mut self, name: &str) {
         self.previewer.set_syntax_theme(name);
@@ -234,8 +255,15 @@ impl App {
     pub fn poll_previews(&mut self) -> bool {
         let mut changed = false;
         let results: Vec<_> = self.previewer.results().collect();
-        for (id, path, preview) in results {
+        for (id, path, preview, large) in results {
             let preview = Arc::new(preview);
+            if large {
+                if id == self.preview_id {
+                    self.large_preview = Some((id, preview));
+                    changed = true;
+                }
+                continue;
+            }
             // Decoded images are big; re-decoding them is cheap enough.
             if !matches!(*preview, Preview::Image { .. }) {
                 if self.preview_cache.len() >= PREVIEW_CACHE_SIZE {

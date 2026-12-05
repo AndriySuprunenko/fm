@@ -117,6 +117,8 @@ pub struct Gui {
     bulk: Option<BulkEdit>,
     /// GPU texture for the image being previewed, keyed by preview id.
     preview_texture: Option<(u64, egui::TextureHandle)>,
+    /// Sharper texture of the same image, for the big preview.
+    large_texture: Option<(u64, egui::TextureHandle)>,
     /// When the current "Loading" preview started (spinner only if slow).
     loading_since: Option<(u64, Instant)>,
     /// Last known scroll offset of the preview, and a pending J/K jump.
@@ -164,6 +166,7 @@ impl Gui {
             confirm_targets: Vec::new(),
             bulk: None,
             preview_texture: None,
+            large_texture: None,
             loading_since: None,
             preview_offset: 0.0,
             preview_scroll_to: None,
@@ -585,42 +588,98 @@ impl Gui {
         }
     }
 
-    /// The big preview: most of the window, over a dimmed background.
+    /// The big preview: most of the window, over a dimmed background. A
+    /// header with the name and a close button, the preview in the middle,
+    /// the details card beside it (below it in a narrow window), and the
+    /// keys at the bottom.
     fn quick_look(&mut self, ctx: &Context) -> Option<Click> {
         if self.mode != Mode::QuickLook {
+            self.large_texture = None; // free the GPU memory
             return None;
         }
-        let Some(name) = self.app.hovered().map(|e| e.name.clone()) else {
+        let Some((name, kind)) = self.app.hovered().map(|e| (e.name.clone(), Kind::of(&e.name, e.is_dir))) else {
             self.mode = Mode::Normal;
             return None;
         };
+        self.app.want_large_preview();
         let p = self.colors.palette;
         let screen = ctx.content_rect();
-        let dim = Color32::from_black_alpha(if p.dark { 150 } else { 90 });
+        let dim = Color32::from_black_alpha(if p.dark { 170 } else { 110 });
         ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("quick_look_dim")))
             .rect_filled(screen, 0.0, dim);
-        let size = egui::vec2(screen.width() * 0.88, screen.height() * 0.88);
+        let size = egui::vec2((screen.width() - 48.0).max(300.0), (screen.height() - 48.0).max(200.0));
         let preview = self.app.preview.clone();
         let mut click = None;
+        let mut close = false;
         egui::Area::new(egui::Id::unique("quick_look"))
             .order(egui::Order::Foreground)
             .fixed_pos(screen.center() - size / 2.0)
             .show(ctx, |ui| {
-                egui::Frame::window(ui.style()).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-                    let inner = size - egui::vec2(32.0, 32.0);
-                    ui.set_min_size(inner);
-                    ui.set_max_size(inner);
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&name).strong().size(16.0).color(p.text)).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new("Space / Esc close   j k next   J K scroll").color(p.weak).size(12.0));
+                egui::Frame::window(ui.style()).inner_margin(0).show(ui, |ui| {
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    // Header: icon, name, close button.
+                    egui::Panel::top("ql_header")
+                        .resizable(false)
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 12)))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (icon, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+                                style::paint_icon(ui.painter(), icon, kind, self.colors.icon(kind));
+                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(RichText::new(&name).strong().size(16.0).color(p.text)).truncate());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    // A drawn ×: the default font has no glyph for it.
+                                    let (rect, x) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::click());
+                                    if x.hovered() {
+                                        ui.painter().rect_filled(rect, 7.0, p.hover);
+                                    }
+                                    let c = rect.center();
+                                    let d = 5.0;
+                                    let stroke = egui::Stroke::new(1.6, if x.hovered() { p.text } else { p.weak });
+                                    ui.painter().line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], stroke);
+                                    ui.painter().line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], stroke);
+                                    close |= x.on_hover_text("Close (Space / Esc)").clicked();
+                                });
+                            });
                         });
-                    });
-                    ui.add_space(8.0);
-                    click = self.preview_body(ui, &preview, "quick_look", true);
+                    // Footer: the keys that work here.
+                    egui::Panel::bottom("ql_footer")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 10)))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let hints = [("j k", "next / previous"), ("J K", "scroll"), ("Space  Esc", "close")];
+                                let total: f32 = 330.0;
+                                ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+                                for (keys, what) in hints {
+                                    key_chip(ui, keys, &p);
+                                    ui.label(RichText::new(what).color(p.weak).size(12.0));
+                                    ui.add_space(14.0);
+                                }
+                            });
+                        });
+                    // Details beside the preview, or below it when narrow.
+                    let wide = size.x >= 900.0;
+                    let details = if wide {
+                        egui::Panel::right("ql_details").exact_size(320.0)
+                    } else {
+                        egui::Panel::bottom("ql_details_below")
+                    };
+                    details
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 18, top: 16, bottom: 16 }))
+                        .show(ui, |ui| self.details_card(ui, &preview));
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(20)))
+                        .show(ui, |ui| {
+                            click = self.preview_body(ui, &preview, "quick_look", true, true);
+                        });
                 });
             });
-        if click.is_some() {
+        if click.is_some() || close {
             self.mode = Mode::Normal;
         }
         click
@@ -1083,12 +1142,20 @@ impl Gui {
         self.preview_title(ui);
         // While the big preview is open, it owns J / K scrolling.
         let take_scroll = self.mode != Mode::QuickLook;
-        self.preview_body(ui, &preview, "preview", take_scroll)
+        self.preview_body(ui, &preview, "preview", take_scroll, false)
     }
 
     /// The preview itself (text, image, folder, archive …), in the side
     /// pane or in the big Quick Look view.
-    fn preview_body(&mut self, ui: &mut Ui, preview: &Preview, salt: &str, take_scroll: bool) -> Option<Click> {
+    /// `big`: drawn in the big preview (centered, sharper images).
+    fn preview_body(
+        &mut self,
+        ui: &mut Ui,
+        preview: &Preview,
+        salt: &str,
+        take_scroll: bool,
+        big: bool,
+    ) -> Option<Click> {
         let mut click = None;
         let salt = (salt, self.app.preview_id);
         let mut area = ScrollArea::both().id_salt(salt).auto_shrink(false);
@@ -1129,21 +1196,31 @@ impl Gui {
                     self.preview_offset = out.state.clamped_offset().y;
                 }
             }
-            Preview::Image { width, height, rgba, .. } => {
+            Preview::Image { width, height, rgba, original, .. } => {
                 let id = self.app.preview_id;
                 if self.preview_texture.as_ref().map(|(i, _)| *i) != Some(id) {
                     let img = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
                     let tex = ui.ctx().load_texture("preview", img, egui::TextureOptions::LINEAR);
                     self.preview_texture = Some((id, tex));
                 }
-                if let Some((_, tex)) = &self.preview_texture {
-                    // Fit inside the pane, never upscale beyond 1 image pixel per screen pixel.
-                    let size = egui::vec2(*width as f32, *height as f32) / ui.ctx().pixels_per_point();
-                    let avail = ui.available_size();
-                    let scale = (avail.x / size.x).min(avail.y / size.y).min(1.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size * scale)));
-                    });
+                let mut tex = self.preview_texture.as_ref().map(|(_, t)| t.id());
+                // The big preview swaps in a sharper copy once it is decoded.
+                if big {
+                    if let Some((lid, large)) = self.app.large_preview.clone() {
+                        if let (true, Preview::Image { width, height, rgba, .. }) = (lid == id, &*large) {
+                            if self.large_texture.as_ref().map(|(i, _)| *i) != Some(id) {
+                                let img =
+                                    egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
+                                let t = ui.ctx().load_texture("preview_large", img, egui::TextureOptions::LINEAR);
+                                self.large_texture = Some((id, t));
+                            }
+                            tex = self.large_texture.as_ref().map(|(_, t)| t.id());
+                        }
+                    }
+                }
+                if let Some(tex) = tex {
+                    let natural = egui::vec2(original.0 as f32, original.1 as f32);
+                    paint_image(ui, tex, natural, big, self.colors.palette.dark);
                 }
             }
             Preview::Loading => {
@@ -1663,6 +1740,46 @@ fn short_duration(secs: f64) -> String {
         60..3600 => format!("{}m {:02}s", s / 60, s % 60),
         _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
     }
+}
+
+/// Draw an image with rounded corners and a soft shadow, as large as fits
+/// but never bigger than its own pixels. Centered; at the top of the space
+/// unless `center_vertically`.
+fn paint_image(ui: &mut Ui, tex: egui::TextureId, pixels: egui::Vec2, center_vertically: bool, dark: bool) {
+    let area = ui.available_rect_before_wrap();
+    ui.allocate_rect(area, Sense::hover());
+    let avail = area.shrink(8.0);
+    let natural = pixels / ui.ctx().pixels_per_point();
+    if natural.x <= 0.0 || natural.y <= 0.0 || avail.width() <= 0.0 || avail.height() <= 0.0 {
+        return;
+    }
+    let scale = (avail.width() / natural.x).min(avail.height() / natural.y).min(1.0);
+    let size = natural * scale;
+    let top = if center_vertically { avail.center().y - size.y / 2.0 } else { avail.top() };
+    let rect = egui::Rect::from_min_size(egui::pos2(avail.center().x - size.x / 2.0, top), size);
+    let radius = 10.0_f32.min(size.min_elem() / 4.0);
+    let shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_black_alpha(if dark { 120 } else { 45 }),
+    };
+    ui.painter().add(shadow.as_shape(rect, radius));
+    egui::Image::new(egui::load::SizedTexture::new(tex, size)).corner_radius(radius).paint_at(ui, rect);
+    let edge = if dark { Color32::from_white_alpha(14) } else { Color32::from_black_alpha(20) };
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+}
+
+/// A key name in a small rounded box, for hints.
+fn key_chip(ui: &mut Ui, keys: &str, p: &Palette) {
+    egui::Frame::NONE
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(keys).monospace().size(11.5).color(p.text));
+        });
 }
 
 fn plural_files(n: usize) -> String {

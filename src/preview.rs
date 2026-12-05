@@ -26,6 +26,8 @@ const MAX_LINE_CHARS: usize = 1000;
 const HEX_BYTES: usize = 1024;
 /// Longest side of decoded preview images (keeps textures small).
 const MAX_IMAGE_SIDE: u32 = 1600;
+/// Longest side for the big preview (`Space`), decoded on demand.
+const LARGE_IMAGE_SIDE: u32 = 4096;
 
 /// A piece of text with an optional RGB color (None = default text color).
 #[derive(Debug, Clone)]
@@ -54,22 +56,33 @@ struct Request {
     path: PathBuf,
 }
 
+/// Waiting requests: the normal preview comes first, then a high-resolution
+/// copy for the big preview.
+#[derive(Default)]
+struct Pending {
+    normal: Option<Request>,
+    large: Option<Request>,
+}
+
+/// A finished preview: (request id, path, preview, high resolution?).
+pub type Done = (u64, PathBuf, Preview, bool);
+
 type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 pub const DEFAULT_SYNTAX_THEME: &str = "base16-ocean.dark";
 
 pub struct Previewer {
     /// The latest request, taken by the worker when it is free.
-    slot: Arc<(Mutex<Option<Request>>, Condvar)>,
+    slot: Arc<(Mutex<Pending>, Condvar)>,
     /// Syntax highlighting theme name (shared with the worker).
     theme: Arc<Mutex<String>>,
-    rx: Receiver<(u64, PathBuf, Preview)>,
+    rx: Receiver<Done>,
     waker: Waker,
 }
 
 impl Previewer {
     pub fn new() -> Self {
-        let slot: Arc<(Mutex<Option<Request>>, Condvar)> = Arc::default();
+        let slot: Arc<(Mutex<Pending>, Condvar)> = Arc::default();
         let waker: Waker = Arc::default();
         let theme = Arc::new(Mutex::new(DEFAULT_SYNTAX_THEME.to_string()));
         let (tx, rx) = mpsc::channel();
@@ -93,36 +106,47 @@ impl Previewer {
     /// Ask for a preview of `path`; replaces any request not yet started.
     pub fn request(&self, id: u64, path: PathBuf) {
         let (lock, cvar) = &*self.slot;
-        *lock.lock().unwrap() = Some(Request { id, path });
+        lock.lock().unwrap().normal = Some(Request { id, path });
+        cvar.notify_one();
+    }
+
+    /// Ask for a high-resolution image of `path`, for the big preview.
+    pub fn request_large(&self, id: u64, path: PathBuf) {
+        let (lock, cvar) = &*self.slot;
+        lock.lock().unwrap().large = Some(Request { id, path });
         cvar.notify_one();
     }
 
     /// Finished previews since the last call.
-    pub fn results(&self) -> impl Iterator<Item = (u64, PathBuf, Preview)> + '_ {
+    pub fn results(&self) -> impl Iterator<Item = Done> + '_ {
         self.rx.try_iter()
     }
 }
 
 fn worker(
-    slot: Arc<(Mutex<Option<Request>>, Condvar)>,
-    tx: Sender<(u64, PathBuf, Preview)>,
+    slot: Arc<(Mutex<Pending>, Condvar)>,
+    tx: Sender<Done>,
     waker: Waker,
     theme: Arc<Mutex<String>>,
 ) {
     let (lock, cvar) = &*slot;
     loop {
-        let req = {
+        let (req, large) = {
             let mut guard = lock.lock().unwrap();
             loop {
-                if let Some(req) = guard.take() {
-                    break req;
+                if let Some(req) = guard.normal.take() {
+                    break (req, false);
+                }
+                if let Some(req) = guard.large.take() {
+                    break (req, true);
                 }
                 guard = cvar.wait(guard).unwrap();
             }
         };
         let theme_name = theme.lock().unwrap().clone();
-        let preview = build(&req.path, &theme_name);
-        if tx.send((req.id, req.path, preview)).is_err() {
+        let side = if large { LARGE_IMAGE_SIDE } else { MAX_IMAGE_SIDE };
+        let preview = build(&req.path, &theme_name, side);
+        if tx.send((req.id, req.path, preview, large)).is_err() {
             return; // app is gone
         }
         if let Some(wake) = &*waker.lock().unwrap() {
@@ -155,7 +179,8 @@ fn quicklook_supports(ext: &str) -> bool {
 }
 
 /// Build the preview for a file (directories are handled by the caller).
-pub fn build(path: &Path, theme: &str) -> Preview {
+/// Images are scaled down to `max_side` pixels.
+pub fn build(path: &Path, theme: &str, max_side: u32) -> Preview {
     let ext = extension(path);
     if is_image(&ext) {
         return match image::ImageReader::open(path)
@@ -163,7 +188,7 @@ pub fn build(path: &Path, theme: &str) -> Preview {
             .map_err(|e| e.to_string())
             .and_then(|r| r.decode().map_err(|e| e.to_string()))
         {
-            Ok(img) => image_preview(img, "image"),
+            Ok(img) => image_preview(img, "image", max_side),
             Err(e) => Preview::Error(format!("cannot decode image: {e}")),
         };
     }
@@ -175,7 +200,7 @@ pub fn build(path: &Path, theme: &str) -> Preview {
         };
     }
     if quicklook_supports(&ext) {
-        if let Some(p) = quicklook(path) {
+        if let Some(p) = quicklook(path, max_side) {
             return p;
         }
     }
@@ -194,10 +219,10 @@ pub fn build(path: &Path, theme: &str) -> Preview {
     text_preview(path, &String::from_utf8_lossy(&buf), buf.len() == MAX_BYTES, theme)
 }
 
-fn image_preview(img: image::DynamicImage, source: &'static str) -> Preview {
+fn image_preview(img: image::DynamicImage, source: &'static str, max_side: u32) -> Preview {
     let original = (img.width(), img.height());
-    let img = if img.width() > MAX_IMAGE_SIDE || img.height() > MAX_IMAGE_SIDE {
-        img.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE)
+    let img = if img.width() > max_side || img.height() > max_side {
+        img.thumbnail(max_side, max_side)
     } else {
         img
     };
@@ -295,7 +320,7 @@ pub fn hex_dump(bytes: &[u8]) -> String {
 /// On macOS, ask Quick Look for a thumbnail: covers PDF, video, HEIC,
 /// office documents, fonts, SVG and more. Returns None elsewhere or if
 /// Quick Look has nothing for this file.
-fn quicklook(path: &Path) -> Option<Preview> {
+fn quicklook(path: &Path, max_side: u32) -> Option<Preview> {
     if !cfg!(target_os = "macos") {
         return None;
     }
@@ -306,7 +331,7 @@ fn quicklook(path: &Path) -> Option<Preview> {
 
     let result = (|| {
         let mut child = Command::new("qlmanage")
-            .args(["-t", "-s", &MAX_IMAGE_SIDE.to_string(), "-o"])
+            .args(["-t", "-s", &max_side.to_string(), "-o"])
             .arg(&dir)
             .arg(path)
             .stdout(Stdio::null())
@@ -328,7 +353,7 @@ fn quicklook(path: &Path) -> Option<Preview> {
         }
         let png = std::fs::read_dir(&dir).ok()?.flatten().next()?.path();
         let img = image::open(png).ok()?;
-        Some(image_preview(img, "Quick Look"))
+        Some(image_preview(img, "Quick Look", max_side))
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
