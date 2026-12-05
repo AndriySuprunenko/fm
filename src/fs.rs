@@ -31,7 +31,13 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
             let meta = fs::metadata(&path).ok();
             let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            Some(Entry { name, path, is_dir, is_symlink, size })
+            Some(Entry {
+                name,
+                path,
+                is_dir,
+                is_symlink,
+                size,
+            })
         })
         .filter(|e| show_hidden || !e.is_hidden())
         .collect();

@@ -20,7 +20,11 @@ impl LineEdit {
     /// Replace the text and put the cursor at char index `cursor_chars`.
     pub fn set(&mut self, text: &str, cursor_chars: usize) {
         self.text = text.to_string();
-        self.cursor = self.text.char_indices().nth(cursor_chars).map_or(self.text.len(), |(i, _)| i);
+        self.cursor = self
+            .text
+            .char_indices()
+            .nth(cursor_chars)
+            .map_or(self.text.len(), |(i, _)| i);
     }
 
     pub fn clear(&mut self) {
@@ -38,11 +42,17 @@ impl LineEdit {
     }
 
     fn prev_boundary(&self) -> usize {
-        self.text[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i)
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
     }
 
     fn next_boundary(&self) -> usize {
-        self.text[self.cursor..].chars().next().map_or(self.cursor, |c| self.cursor + c.len_utf8())
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |c| self.cursor + c.len_utf8())
     }
 
     pub fn insert(&mut self, s: &str) {

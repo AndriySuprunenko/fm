@@ -14,14 +14,17 @@ use eframe::egui::{
 };
 
 use crate::app::App;
-use crate::finder::{self, Finder};
-use crate::preview::Preview;
-use crate::fs::{Entry, human_size};
 use crate::config::{self, Config, ThemeConfig};
+use crate::finder::{self, Finder};
+use crate::fs::{Entry, human_size};
 use crate::keymap::{Action, Confirm, Feed, KeyParser, Keymap, Mode};
 use crate::line::LineEdit;
+use crate::preview::Preview;
 use crate::style::{self, Kind, Palette};
 
+/// Height of the macOS title bar, where the traffic lights sit (in
+/// screen points, so it is divided by the zoom factor).
+const TITLEBAR_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = 26.0;
 /// Result rows shown in the `z` / `Z` picker.
 const FINDER_ROWS: usize = 14;
@@ -45,20 +48,47 @@ impl Colors {
     fn defaults(palette: Palette) -> Self {
         let rgb = Color32::from_rgb;
         let (dir, link, mark, yank, cut) = if !palette.dark {
-            (rgb(40, 70, 190), rgb(0, 130, 140), rgb(190, 120, 0), rgb(40, 140, 60), rgb(200, 50, 50))
+            (
+                rgb(40, 70, 190),
+                rgb(0, 130, 140),
+                rgb(190, 120, 0),
+                rgb(40, 140, 60),
+                rgb(200, 50, 50),
+            )
         } else if palette.bg == Palette::CLASSIC.bg {
-            (rgb(110, 160, 255), rgb(90, 200, 200), rgb(235, 175, 70), rgb(120, 200, 120), rgb(230, 100, 100))
+            (
+                rgb(110, 160, 255),
+                rgb(90, 200, 200),
+                rgb(235, 175, 70),
+                rgb(120, 200, 120),
+                rgb(230, 100, 100),
+            )
         } else {
-            (rgb(159, 180, 255), rgb(111, 211, 201), rgb(240, 184, 102), rgb(143, 209, 158), rgb(240, 132, 132))
+            (
+                rgb(159, 180, 255),
+                rgb(111, 211, 201),
+                rgb(240, 184, 102),
+                rgb(143, 209, 158),
+                rgb(240, 132, 132),
+            )
         };
-        Self { palette, dir, link, mark, yank, cut, icons: Kind::ALL.map(|k| k.default_color(palette.dark)) }
+        Self {
+            palette,
+            dir,
+            link,
+            mark,
+            yank,
+            cut,
+            icons: Kind::ALL.map(|k| k.default_color(palette.dark)),
+        }
     }
 
     fn from_config(t: &ThemeConfig) -> Self {
         let palette = Palette::named(t.mode.as_deref().unwrap_or("dark"));
         let d = Self::defaults(palette);
         let pick = |v: Option<&String>, default: Color32| {
-            v.and_then(|s| config::parse_color(s).ok()).map_or(default, |[r, g, b]| Color32::from_rgb(r, g, b))
+            v.and_then(|s| config::parse_color(s).ok())
+                .map_or(default, |[r, g, b]| Color32::from_rgb(r, g, b))
         };
         Self {
             palette,
@@ -197,6 +227,13 @@ impl Gui {
         self.colors = Colors::from_config(&cfg.theme);
         let light = !self.colors.palette.dark;
         ctx.set_visuals(self.colors.palette.visuals());
+        // Traffic lights and system UI follow fm's theme, not the system one.
+        let theme = if light {
+            egui::SystemTheme::Light
+        } else {
+            egui::SystemTheme::Dark
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
         ctx.set_zoom_factor(cfg.general.zoom.clamp(0.5, 3.0));
         if cfg.general.ratios.iter().all(|r| *r > 0.0) {
             self.ratios = cfg.general.ratios;
@@ -211,11 +248,20 @@ impl Gui {
         self.decorations.get_or_insert(decorations);
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
-        let default_syntax = if light { "InspiredGitHub" } else { crate::preview::DEFAULT_SYNTAX_THEME };
-        self.app.set_syntax_theme(cfg.theme.syntax.as_deref().unwrap_or(default_syntax));
+        let default_syntax = if light {
+            "InspiredGitHub"
+        } else {
+            crate::preview::DEFAULT_SYNTAX_THEME
+        };
+        self.app
+            .set_syntax_theme(cfg.theme.syntax.as_deref().unwrap_or(default_syntax));
 
         if let Some(first) = warnings.first() {
-            let more = if warnings.len() > 1 { format!(" (+{} more, see ?)", warnings.len() - 1) } else { String::new() };
+            let more = if warnings.len() > 1 {
+                format!(" (+{} more, see ?)", warnings.len() - 1)
+            } else {
+                String::new()
+            };
             self.app.error = Some(format!("config: {first}{more}"));
         }
         self.config_warnings = warnings;
@@ -260,12 +306,18 @@ impl Gui {
         }
         let editor = self.editor();
         self.app.edit_file(&path, editor.as_deref());
-        self.app.message = Some(format!("Editing {}; changes apply when you save", tilde(&path)));
+        self.app.message = Some(format!(
+            "Editing {}; changes apply when you save",
+            tilde(&path)
+        ));
     }
 
     /// FM_EDITOR, else `general.editor` from the config.
     fn editor(&self) -> Option<String> {
-        std::env::var("FM_EDITOR").ok().filter(|e| !e.trim().is_empty()).or_else(|| self.config_editor.clone())
+        std::env::var("FM_EDITOR")
+            .ok()
+            .filter(|e| !e.trim().is_empty())
+            .or_else(|| self.config_editor.clone())
     }
 
     // ---- keyboard ------------------------------------------------------
@@ -274,7 +326,10 @@ impl Gui {
         // Debug builds: `FM_KEYS="zmain"` types keys once at startup, for
         // scripted screenshots.
         #[cfg(debug_assertions)]
-        if let Some(keys) = std::env::var("FM_KEYS").ok().filter(|_| ctx.cumulative_frame_nr() == 2) {
+        if let Some(keys) = std::env::var("FM_KEYS")
+            .ok()
+            .filter(|_| ctx.cumulative_frame_nr() == 2)
+        {
             for token in crate::keymap::parse_seq(&keys) {
                 self.on_token(ctx, &token);
             }
@@ -329,7 +384,12 @@ impl Gui {
         if let Mode::Visual { anchor } = self.mode {
             if matches!(
                 action,
-                Action::Yank | Action::Cut | Action::Trash | Action::Delete | Action::Rename | Action::Run(_)
+                Action::Yank
+                    | Action::Cut
+                    | Action::Trash
+                    | Action::Delete
+                    | Action::Rename
+                    | Action::Run(_)
             ) {
                 self.app.mark_range(anchor, self.app.cursor);
                 self.mode = Mode::Normal;
@@ -384,7 +444,11 @@ impl Gui {
                     Some(q) => {
                         for _ in 0..n {
                             let len = app.entries.len().max(1);
-                            let start = if forward { app.cursor + 1 } else { app.cursor + len - 1 };
+                            let start = if forward {
+                                app.cursor + 1
+                            } else {
+                                app.cursor + len - 1
+                            };
                             match app.find(&q, start, forward) {
                                 Some(i) => app.select(i),
                                 None => {
@@ -412,7 +476,11 @@ impl Gui {
             Action::Trash | Action::Delete => {
                 self.confirm_targets = app.targets();
                 if !self.confirm_targets.is_empty() {
-                    let kind = if action == Action::Trash { Confirm::Trash } else { Confirm::Delete };
+                    let kind = if action == Action::Trash {
+                        Confirm::Trash
+                    } else {
+                        Confirm::Delete
+                    };
                     self.mode = Mode::Confirm(kind);
                 }
             }
@@ -451,7 +519,8 @@ impl Gui {
                 self.preview_scroll_to = Some(self.preview_offset + PREVIEW_STEP * n as f32);
             }
             Action::PreviewUp => {
-                self.preview_scroll_to = Some((self.preview_offset - PREVIEW_STEP * n as f32).max(0.0));
+                self.preview_scroll_to =
+                    Some((self.preview_offset - PREVIEW_STEP * n as f32).max(0.0));
             }
             Action::ToggleHidden => app.toggle_hidden(),
             Action::Reload => app.reload(),
@@ -479,7 +548,11 @@ impl Gui {
                     .ranked()
                     .into_iter()
                     .filter(|p| *p != app.cwd)
-                    .map(|p| finder::Item { text: tilde(&p), path: p, is_dir: true })
+                    .map(|p| finder::Item {
+                        text: tilde(&p),
+                        path: p,
+                        is_dir: true,
+                    })
                     .collect();
                 if items.is_empty() {
                     app.message = Some("no visited folders yet".into());
@@ -597,7 +670,11 @@ impl Gui {
             self.large_texture = None; // free the GPU memory
             return None;
         }
-        let Some((name, kind)) = self.app.hovered().map(|e| (e.name.clone(), Kind::of(&e.name, e.is_dir))) else {
+        let Some((name, kind)) = self
+            .app
+            .hovered()
+            .map(|e| (e.name.clone(), Kind::of(&e.name, e.is_dir)))
+        else {
             self.mode = Mode::Normal;
             return None;
         };
@@ -605,9 +682,15 @@ impl Gui {
         let p = self.colors.palette;
         let screen = ctx.content_rect();
         let dim = Color32::from_black_alpha(if p.dark { 170 } else { 110 });
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("quick_look_dim")))
-            .rect_filled(screen, 0.0, dim);
-        let size = egui::vec2((screen.width() - 48.0).max(300.0), (screen.height() - 48.0).max(200.0));
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::unique("quick_look_dim"),
+        ))
+        .rect_filled(screen, 0.0, dim);
+        let size = egui::vec2(
+            (screen.width() - 48.0).max(300.0),
+            (screen.height() - 48.0).max(200.0),
+        );
         let preview = self.app.preview.clone();
         let mut click = None;
         let mut close = false;
@@ -615,69 +698,109 @@ impl Gui {
             .order(egui::Order::Foreground)
             .fixed_pos(screen.center() - size / 2.0)
             .show(ctx, |ui| {
-                egui::Frame::window(ui.style()).inner_margin(0).show(ui, |ui| {
-                    ui.set_min_size(size);
-                    ui.set_max_size(size);
-                    // Header: icon, name, close button.
-                    egui::Panel::top("ql_header")
-                        .resizable(false)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 12)))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (icon, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-                                style::paint_icon(ui.painter(), icon, kind, self.colors.icon(kind));
-                                ui.add_space(4.0);
-                                ui.add(egui::Label::new(RichText::new(&name).strong().size(16.0).color(p.text)).truncate());
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    // A drawn ×: the default font has no glyph for it.
-                                    let (rect, x) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), Sense::click());
-                                    if x.hovered() {
-                                        ui.painter().rect_filled(rect, 7.0, p.hover);
-                                    }
-                                    let c = rect.center();
-                                    let d = 5.0;
-                                    let stroke = egui::Stroke::new(1.6, if x.hovered() { p.text } else { p.weak });
-                                    ui.painter().line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], stroke);
-                                    ui.painter().line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], stroke);
-                                    close |= x.on_hover_text("Close (Space / Esc)").clicked();
+                egui::Frame::window(ui.style())
+                    .inner_margin(0)
+                    .show(ui, |ui| {
+                        ui.set_min_size(size);
+                        ui.set_max_size(size);
+                        // Header: icon, name, close button.
+                        egui::Panel::top("ql_header")
+                            .resizable(false)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 12)))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (icon, _) = ui.allocate_exact_size(
+                                        egui::vec2(18.0, 18.0),
+                                        Sense::hover(),
+                                    );
+                                    style::paint_icon(
+                                        ui.painter(),
+                                        icon,
+                                        kind,
+                                        self.colors.icon(kind),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&name).strong().size(16.0).color(p.text),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            // A drawn ×: the default font has no glyph for it.
+                                            let (rect, x) = ui.allocate_exact_size(
+                                                egui::vec2(26.0, 26.0),
+                                                Sense::click(),
+                                            );
+                                            if x.hovered() {
+                                                ui.painter().rect_filled(rect, 7.0, p.hover);
+                                            }
+                                            let c = rect.center();
+                                            let d = 5.0;
+                                            let stroke = egui::Stroke::new(
+                                                1.6,
+                                                if x.hovered() { p.text } else { p.weak },
+                                            );
+                                            ui.painter().line_segment(
+                                                [c + egui::vec2(-d, -d), c + egui::vec2(d, d)],
+                                                stroke,
+                                            );
+                                            ui.painter().line_segment(
+                                                [c + egui::vec2(-d, d), c + egui::vec2(d, -d)],
+                                                stroke,
+                                            );
+                                            close |=
+                                                x.on_hover_text("Close (Space / Esc)").clicked();
+                                        },
+                                    );
                                 });
                             });
-                        });
-                    // Footer: the keys that work here.
-                    egui::Panel::bottom("ql_footer")
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 10)))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let hints = [("j k", "next / previous"), ("J K", "scroll"), ("Space  Esc", "close")];
-                                let total: f32 = 330.0;
-                                ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-                                for (keys, what) in hints {
-                                    key_chip(ui, keys, &p);
-                                    ui.label(RichText::new(what).color(p.weak).size(12.0));
-                                    ui.add_space(14.0);
-                                }
+                        // Footer: the keys that work here.
+                        egui::Panel::bottom("ql_footer")
+                            .resizable(false)
+                            .show_separator_line(false)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(18, 10)))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let hints = [
+                                        ("j k", "next / previous"),
+                                        ("J K", "scroll"),
+                                        ("Space  Esc", "close"),
+                                    ];
+                                    let total: f32 = 330.0;
+                                    ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+                                    for (keys, what) in hints {
+                                        key_chip(ui, keys, &p);
+                                        ui.label(RichText::new(what).color(p.weak).size(12.0));
+                                        ui.add_space(14.0);
+                                    }
+                                });
                             });
-                        });
-                    // Details beside the preview, or below it when narrow.
-                    let wide = size.x >= 900.0;
-                    let details = if wide {
-                        egui::Panel::right("ql_details").exact_size(320.0)
-                    } else {
-                        egui::Panel::bottom("ql_details_below")
-                    };
-                    details
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 0, right: 18, top: 16, bottom: 16 }))
-                        .show(ui, |ui| self.details_card(ui, &preview));
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(20)))
-                        .show(ui, |ui| {
-                            click = self.preview_body(ui, &preview, "quick_look", true, true);
-                        });
-                });
+                        // Details beside the preview, or below it when narrow.
+                        let wide = size.x >= 900.0;
+                        let details = if wide {
+                            egui::Panel::right("ql_details").exact_size(320.0)
+                        } else {
+                            egui::Panel::bottom("ql_details_below")
+                        };
+                        details
+                            .resizable(false)
+                            .show_separator_line(false)
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                                left: 0,
+                                right: 18,
+                                top: 16,
+                                bottom: 16,
+                            }))
+                            .show(ui, |ui| self.details_card(ui, &preview));
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(20)))
+                            .show(ui, |ui| {
+                                click = self.preview_body(ui, &preview, "quick_look", true, true);
+                            });
+                    });
             });
         if click.is_some() || close {
             self.mode = Mode::Normal;
@@ -686,34 +809,62 @@ impl Gui {
     }
 
     fn marks_popup(&self, ctx: &Context) {
-        let Mode::Mark { set } = self.mode else { return };
+        let Mode::Mark { set } = self.mode else {
+            return;
+        };
         egui::Area::new(egui::Id::unique("marks"))
             .anchor(Align2::RIGHT_BOTTOM, [-12.0, -36.0])
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let title = if set { "Set bookmark (existing ones are replaced)" } else { "Go to bookmark" };
+                    let title = if set {
+                        "Set bookmark (existing ones are replaced)"
+                    } else {
+                        "Go to bookmark"
+                    };
                     ui.label(RichText::new(title).strong());
                     if self.app.bookmarks.is_empty() {
-                        ui.label(RichText::new("no bookmarks yet: m then a letter sets one").weak());
+                        ui.label(
+                            RichText::new("no bookmarks yet: m then a letter sets one").weak(),
+                        );
                     }
-                    egui::Grid::new("marks_grid").spacing([16.0, 4.0]).show(ui, |ui| {
-                        if !set {
-                            ui.label(RichText::new("'").monospace().strong().color(self.colors.mark));
-                            ui.label(RichText::new("back to previous folder").weak());
-                            ui.end_row();
-                        }
-                        for (c, mark) in self.app.bookmarks.iter() {
-                            ui.label(RichText::new(c.to_string()).monospace().strong().color(self.colors.mark));
-                            let name = mark.hovered.as_ref().and_then(|h| h.file_name()).map(|n| n.to_string_lossy());
-                            let mut text = tilde(&mark.dir);
-                            if let Some(n) = name {
-                                text.push_str(&format!("  ›  {n}"));
+                    egui::Grid::new("marks_grid")
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            if !set {
+                                ui.label(
+                                    RichText::new("'")
+                                        .monospace()
+                                        .strong()
+                                        .color(self.colors.mark),
+                                );
+                                ui.label(RichText::new("back to previous folder").weak());
+                                ui.end_row();
                             }
-                            let color = if mark.dir.is_dir() { self.colors.dir } else { ui.visuals().weak_text_color() };
-                            ui.label(RichText::new(text).monospace().color(color));
-                            ui.end_row();
-                        }
-                    });
+                            for (c, mark) in self.app.bookmarks.iter() {
+                                ui.label(
+                                    RichText::new(c.to_string())
+                                        .monospace()
+                                        .strong()
+                                        .color(self.colors.mark),
+                                );
+                                let name = mark
+                                    .hovered
+                                    .as_ref()
+                                    .and_then(|h| h.file_name())
+                                    .map(|n| n.to_string_lossy());
+                                let mut text = tilde(&mark.dir);
+                                if let Some(n) = name {
+                                    text.push_str(&format!("  ›  {n}"));
+                                }
+                                let color = if mark.dir.is_dir() {
+                                    self.colors.dir
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                };
+                                ui.label(RichText::new(text).monospace().color(color));
+                                ui.end_row();
+                            }
+                        });
                 });
             });
     }
@@ -734,7 +885,9 @@ impl Gui {
     }
 
     fn on_finder_key(&mut self, token: &str) {
-        let Some(f) = &mut self.finder else { return self.close_finder() };
+        let Some(f) = &mut self.finder else {
+            return self.close_finder();
+        };
         match token {
             "<Esc>" | "<C-c>" => return self.close_finder(),
             "<Down>" | "<C-n>" | "<C-j>" | "<Tab>" => f.move_selection(1),
@@ -792,7 +945,11 @@ impl Gui {
                             let total = f.total();
                             let shown = f.matches().len();
                             let more = if f.truncated() { "+" } else { "" };
-                            ui.label(RichText::new(format!("{shown}/{total}{more}")).monospace().weak());
+                            ui.label(
+                                RichText::new(format!("{shown}/{total}{more}"))
+                                    .monospace()
+                                    .weak(),
+                            );
                             if f.is_loading() {
                                 ui.spinner();
                             }
@@ -801,17 +958,30 @@ impl Gui {
                     ui.label(RichText::new(input).monospace().size(15.0));
                     ui.separator();
                     let top = f.top;
-                    let rows: Vec<usize> =
-                        f.matches().iter().skip(top).take(FINDER_ROWS).map(|&(_, i)| i).collect();
+                    let rows: Vec<usize> = f
+                        .matches()
+                        .iter()
+                        .skip(top)
+                        .take(FINDER_ROWS)
+                        .map(|&(_, i)| i)
+                        .collect();
                     if rows.is_empty() {
-                        let text = if f.is_loading() { "searching…" } else { "no matches" };
+                        let text = if f.is_loading() {
+                            "searching…"
+                        } else {
+                            "no matches"
+                        };
                         ui.label(RichText::new(text).weak());
                     }
                     for (row, i) in rows.into_iter().enumerate() {
                         let selected = f.top + row == f.selected;
                         let hl: HashSet<u32> = f.highlights(i).into_iter().collect();
                         let item = f.item(i);
-                        let base = if item.is_dir { dir_color } else { ui.visuals().text_color() };
+                        let base = if item.is_dir {
+                            dir_color
+                        } else {
+                            ui.visuals().text_color()
+                        };
                         let mut job = egui::text::LayoutJob::default();
                         let font = FontId::monospace(14.0);
                         for (ci, ch) in item.text.chars().enumerate() {
@@ -831,11 +1001,18 @@ impl Gui {
                         job.wrap.max_rows = 1;
                         job.wrap.break_anywhere = true;
                         job.wrap.max_width = width - 12.0;
-                        let fill = if selected { ui.visuals().selection.bg_fill } else { Color32::TRANSPARENT };
-                        egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(4, 1)).show(ui, |ui| {
-                            ui.set_width(width - 8.0);
-                            ui.label(job);
-                        });
+                        let fill = if selected {
+                            ui.visuals().selection.bg_fill
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        egui::Frame::new()
+                            .fill(fill)
+                            .inner_margin(egui::Margin::symmetric(4, 1))
+                            .show(ui, |ui| {
+                                ui.set_width(width - 8.0);
+                                ui.label(job);
+                            });
                     }
                 });
             });
@@ -867,7 +1044,12 @@ impl Gui {
         match self.editor() {
             Some(editor) => self.app.bulk_rename_external(old, text, editor),
             None => {
-                self.bulk = Some(BulkEdit { old, original: text.clone(), text, focus: true });
+                self.bulk = Some(BulkEdit {
+                    old,
+                    original: text.clone(),
+                    text,
+                    focus: true,
+                });
                 self.mode = Mode::BulkRename;
             }
         }
@@ -895,17 +1077,27 @@ impl Gui {
     }
 
     fn exec_command(&mut self, ctx: &Context, line: &str) {
-        let (cmd, arg) = line.split_once(' ').map_or((line, ""), |(c, a)| (c, a.trim()));
+        let (cmd, arg) = line
+            .split_once(' ')
+            .map_or((line, ""), |(c, a)| (c, a.trim()));
         match cmd {
             "" => {}
             "q" | "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "cd" => {
-                let target = if arg.is_empty() { home() } else { self.expand_path(arg) };
+                let target = if arg.is_empty() {
+                    home()
+                } else {
+                    self.expand_path(arg)
+                };
                 self.app.cd_checked(target.canonicalize().unwrap_or(target));
             }
             "hidden" => self.app.toggle_hidden(),
             "tabnew" | "tabe" => {
-                let dir = if arg.is_empty() { self.app.cwd.clone() } else { self.expand_path(arg) };
+                let dir = if arg.is_empty() {
+                    self.app.cwd.clone()
+                } else {
+                    self.expand_path(arg)
+                };
                 let dir = dir.canonicalize().unwrap_or(dir);
                 if dir.is_dir() {
                     self.app.new_tab(dir);
@@ -927,7 +1119,8 @@ impl Gui {
             "delmarks" | "delm" => {
                 let keys: Vec<char> = arg.chars().filter(|c| !c.is_whitespace()).collect();
                 if keys.is_empty() {
-                    self.app.error = Some("usage: :delmarks a b c   (or :delmarks! for all)".into());
+                    self.app.error =
+                        Some("usage: :delmarks a b c   (or :delmarks! for all)".into());
                 } else {
                     self.app.delete_bookmarks(&keys);
                 }
@@ -939,7 +1132,13 @@ impl Gui {
                 self.app.message = Some(if undo.is_empty() && redo.is_empty() {
                     "No undo history yet".into()
                 } else {
-                    let list = |v: &[&str]| if v.is_empty() { "—".to_string() } else { v.join(", ") };
+                    let list = |v: &[&str]| {
+                        if v.is_empty() {
+                            "—".to_string()
+                        } else {
+                            v.join(", ")
+                        }
+                    };
                     format!("Undo: {}    Redo: {}", list(&undo), list(&redo))
                 });
             }
@@ -948,7 +1147,10 @@ impl Gui {
             "source" => self.reload_config(ctx),
             _ if cmd.parse::<usize>().is_ok() => {
                 let n: usize = cmd.parse().unwrap_or(1);
-                self.app.select(n.saturating_sub(1).min(self.app.entries.len().saturating_sub(1)));
+                self.app.select(
+                    n.saturating_sub(1)
+                        .min(self.app.entries.len().saturating_sub(1)),
+                );
             }
             _ => self.app.error = Some(format!("unknown command: {cmd}")),
         }
@@ -964,7 +1166,11 @@ impl Gui {
         } else {
             PathBuf::from(arg)
         };
-        if p.is_absolute() { p } else { self.app.cwd.join(p) }
+        if p.is_absolute() {
+            p
+        } else {
+            self.app.cwd.join(p)
+        }
     }
 
     // ---- mouse ---------------------------------------------------------
@@ -985,6 +1191,40 @@ impl Gui {
 
     // ---- panes ---------------------------------------------------------
 
+    /// fm draws the title bar itself (macOS, full decorations).
+    fn own_titlebar(&self) -> bool {
+        cfg!(target_os = "macos") && self.decorations == Some(config::Decorations::Full)
+    }
+
+    /// The title bar area under the traffic lights: the current folder's
+    /// name, centered. Dragging moves the window, a double click zooms it.
+    fn titlebar(&self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let resp = ui.interact(
+            rect,
+            egui::Id::new("fm_titlebar"),
+            egui::Sense::click_and_drag(),
+        );
+        if resp.drag_started() {
+            ui.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if resp.double_clicked() {
+            let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        }
+        let cwd = &self.app.cwd;
+        let name = cwd
+            .file_name()
+            .map_or_else(|| cwd.to_string_lossy(), |n| n.to_string_lossy());
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(13.0),
+            self.colors.palette.weak,
+        );
+    }
+
     fn path_bar(&self, ui: &mut Ui) -> Option<Click> {
         let p = self.colors.palette;
         let mut click = None;
@@ -994,14 +1234,25 @@ impl Gui {
                 let titles = self.app.tab_titles();
                 for (i, title) in titles.iter().enumerate().rev() {
                     let active = i == self.app.active_tab;
-                    let (fill, color) = if active { (p.selection, p.selection_text) } else { (p.surface, p.weak) };
+                    let (fill, color) = if active {
+                        (p.selection, p.selection_text)
+                    } else {
+                        (p.surface, p.weak)
+                    };
                     let resp = egui::Frame::NONE
                         .fill(fill)
-                        .stroke(egui::Stroke::new(1.0, if active { p.selection } else { p.border }))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if active { p.selection } else { p.border },
+                        ))
                         .corner_radius(8)
                         .inner_margin(egui::Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(format!("{}", i + 1)).monospace().color(color.gamma_multiply(0.7)));
+                            ui.label(
+                                RichText::new(format!("{}", i + 1))
+                                    .monospace()
+                                    .color(color.gamma_multiply(0.7)),
+                            );
                             ui.label(RichText::new(title).color(color));
                         })
                         .response
@@ -1033,7 +1284,11 @@ impl Gui {
                                 RichText::new(name).color(p.weak)
                             };
                             let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
-                            if !last && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if !last
+                                && resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
                                 click = Some(Click::Cd(dir));
                             }
                         }
@@ -1048,14 +1303,18 @@ impl Gui {
     fn crumbs(&self) -> Vec<(String, PathBuf, bool)> {
         let home = home();
         let cwd = &self.app.cwd;
-        let base: Option<&Path> = (cwd.starts_with(&home) && home != Path::new("/")).then_some(home.as_path());
+        let base: Option<&Path> =
+            (cwd.starts_with(&home) && home != Path::new("/")).then_some(home.as_path());
         let mut out: Vec<(String, PathBuf, bool)> = Vec::new();
         for dir in cwd.ancestors() {
             if base == Some(dir) {
                 out.push(("~".into(), dir.to_path_buf(), false));
                 break;
             }
-            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".into());
             out.push((name, dir.to_path_buf(), false));
         }
         out.reverse();
@@ -1067,64 +1326,79 @@ impl Gui {
 
     fn parent_pane(&self, ui: &mut Ui) -> Option<Click> {
         let mut click = None;
-        ScrollArea::vertical().id_salt("parent").auto_shrink(false).show(ui, |ui| {
-            for (i, e) in self.app.parent_entries.iter().enumerate() {
-                let style = RowStyle {
-                    selected: i == self.app.parent_cursor,
-                    marked: self.app.is_marked(&e.path),
-                    ..Default::default()
-                };
-                let resp = entry_row(ui, e, style, &self.colors);
-                if style.selected && self.scroll_to_cursor {
-                    resp.scroll_to_me(Some(egui::Align::Center));
+        ScrollArea::vertical()
+            .id_salt("parent")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, e) in self.app.parent_entries.iter().enumerate() {
+                    let style = RowStyle {
+                        selected: i == self.app.parent_cursor,
+                        marked: self.app.is_marked(&e.path),
+                        ..Default::default()
+                    };
+                    let resp = entry_row(ui, e, style, &self.colors);
+                    if style.selected && self.scroll_to_cursor {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if resp.clicked() {
+                        click = Some(Click::Reveal(e.path.clone()));
+                    }
                 }
-                if resp.clicked() {
-                    click = Some(Click::Reveal(e.path.clone()));
-                }
-            }
-        });
+            });
         click
     }
 
     fn current_pane(&self, ui: &mut Ui) -> Option<Click> {
         if self.app.entries.is_empty() {
-            ui.centered_and_justified(|ui| ui.label(RichText::new("empty folder").weak().italics()));
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("empty folder").weak().italics())
+            });
             return None;
         }
         let visual = match self.mode {
-            Mode::Visual { anchor } => Some((anchor.min(self.app.cursor), anchor.max(self.app.cursor))),
+            Mode::Visual { anchor } => {
+                Some((anchor.min(self.app.cursor), anchor.max(self.app.cursor)))
+            }
             _ => None,
         };
         let clip = self.clipboard_set();
         let mut click = None;
-        ScrollArea::vertical().id_salt("current").auto_shrink(false).show(ui, |ui| {
-            for (i, e) in self.app.entries.iter().enumerate() {
-                let in_visual = visual.is_some_and(|(a, b)| (a..=b).contains(&i));
-                let style = RowStyle {
-                    selected: i == self.app.cursor,
-                    active: true,
-                    marked: in_visual || self.app.is_marked(&e.path),
-                    show_size: true,
-                    clip: clip.as_ref().and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
-                    indent: 0.0,
-                };
-                let resp = entry_row(ui, e, style, &self.colors);
-                if style.selected && self.scroll_to_cursor {
-                    resp.scroll_to_me(None);
+        ScrollArea::vertical()
+            .id_salt("current")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, e) in self.app.entries.iter().enumerate() {
+                    let in_visual = visual.is_some_and(|(a, b)| (a..=b).contains(&i));
+                    let style = RowStyle {
+                        selected: i == self.app.cursor,
+                        active: true,
+                        marked: in_visual || self.app.is_marked(&e.path),
+                        show_size: true,
+                        clip: clip
+                            .as_ref()
+                            .and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
+                        indent: 0.0,
+                    };
+                    let resp = entry_row(ui, e, style, &self.colors);
+                    if style.selected && self.scroll_to_cursor {
+                        resp.scroll_to_me(None);
+                    }
+                    if resp.double_clicked() {
+                        click = Some(Click::Enter);
+                    } else if resp.clicked() {
+                        click = Some(Click::Select(i));
+                    }
                 }
-                if resp.double_clicked() {
-                    click = Some(Click::Enter);
-                } else if resp.clicked() {
-                    click = Some(Click::Select(i));
-                }
-            }
-        });
+            });
         click
     }
 
     /// Paths in the clipboard, and whether they were cut.
     fn clipboard_set(&self) -> Option<(HashSet<&Path>, bool)> {
-        self.app.clipboard.as_ref().map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut))
+        self.app
+            .clipboard
+            .as_ref()
+            .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut))
     }
 
     fn preview_pane(&mut self, ui: &mut Ui) -> Option<Click> {
@@ -1136,7 +1410,10 @@ impl Gui {
             egui::Panel::bottom("details")
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 10, ..Default::default() }))
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                    top: 10,
+                    ..Default::default()
+                }))
                 .show(ui, |ui| self.details_card(ui, &preview));
         }
         self.preview_title(ui);
@@ -1168,7 +1445,10 @@ impl Gui {
             Preview::Dir(entries) => {
                 let out = area.show(ui, |ui| {
                     for e in entries {
-                        let style = RowStyle { marked: self.app.is_marked(&e.path), ..Default::default() };
+                        let style = RowStyle {
+                            marked: self.app.is_marked(&e.path),
+                            ..Default::default()
+                        };
                         if entry_row(ui, e, style, &self.colors).clicked() {
                             click = Some(Click::Reveal(e.path.clone()));
                         }
@@ -1196,22 +1476,48 @@ impl Gui {
                     self.preview_offset = out.state.clamped_offset().y;
                 }
             }
-            Preview::Image { width, height, rgba, original, .. } => {
+            Preview::Image {
+                width,
+                height,
+                rgba,
+                original,
+                ..
+            } => {
                 let id = self.app.preview_id;
                 if self.preview_texture.as_ref().map(|(i, _)| *i) != Some(id) {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
-                    let tex = ui.ctx().load_texture("preview", img, egui::TextureOptions::LINEAR);
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [*width as usize, *height as usize],
+                        rgba,
+                    );
+                    let tex = ui
+                        .ctx()
+                        .load_texture("preview", img, egui::TextureOptions::LINEAR);
                     self.preview_texture = Some((id, tex));
                 }
                 let mut tex = self.preview_texture.as_ref().map(|(_, t)| t.id());
                 // The big preview swaps in a sharper copy once it is decoded.
                 if big {
                     if let Some((lid, large)) = self.app.large_preview.clone() {
-                        if let (true, Preview::Image { width, height, rgba, .. }) = (lid == id, &*large) {
+                        if let (
+                            true,
+                            Preview::Image {
+                                width,
+                                height,
+                                rgba,
+                                ..
+                            },
+                        ) = (lid == id, &*large)
+                        {
                             if self.large_texture.as_ref().map(|(i, _)| *i) != Some(id) {
-                                let img =
-                                    egui::ColorImage::from_rgba_unmultiplied([*width as usize, *height as usize], rgba);
-                                let t = ui.ctx().load_texture("preview_large", img, egui::TextureOptions::LINEAR);
+                                let img = egui::ColorImage::from_rgba_unmultiplied(
+                                    [*width as usize, *height as usize],
+                                    rgba,
+                                );
+                                let t = ui.ctx().load_texture(
+                                    "preview_large",
+                                    img,
+                                    egui::TextureOptions::LINEAR,
+                                );
                                 self.large_texture = Some((id, t));
                             }
                             tex = self.large_texture.as_ref().map(|(_, t)| t.id());
@@ -1241,16 +1547,29 @@ impl Gui {
                 }
             }
             Preview::Archive(listing) => {
-                let mut summary = format!("{} · {} uncompressed", plural_files(listing.files), human_size(listing.size));
+                let mut summary = format!(
+                    "{} · {} uncompressed",
+                    plural_files(listing.files),
+                    human_size(listing.size)
+                );
                 if listing.truncated {
                     summary.push_str(" · first 5000 entries");
                 }
-                ui.label(RichText::new(summary).color(self.colors.palette.weak).size(12.5));
+                ui.label(
+                    RichText::new(summary)
+                        .color(self.colors.palette.weak)
+                        .size(12.5),
+                );
                 ui.add_space(4.0);
                 let colors = self.colors;
                 let out = area.show_rows(ui, ROW_HEIGHT, listing.items.len(), |ui, range| {
                     for item in &listing.items[range] {
-                        let name = item.path.rsplit('/').next().unwrap_or(&item.path).to_string();
+                        let name = item
+                            .path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&item.path)
+                            .to_string();
                         let e = Entry {
                             name,
                             path: PathBuf::from(&item.path),
@@ -1259,7 +1578,16 @@ impl Gui {
                             size: item.size,
                         };
                         let indent = item.path.matches('/').count() as f32 * 16.0;
-                        entry_row(ui, &e, RowStyle { show_size: true, indent, ..Default::default() }, &colors);
+                        entry_row(
+                            ui,
+                            &e,
+                            RowStyle {
+                                show_size: true,
+                                indent,
+                                ..Default::default()
+                            },
+                            &colors,
+                        );
                     }
                 });
                 if take_scroll {
@@ -1277,19 +1605,32 @@ impl Gui {
     /// The file name above the preview.
     fn preview_title(&self, ui: &mut Ui) {
         let Some(e) = self.app.hovered() else { return };
-        ui.add(egui::Label::new(RichText::new(&e.name).strong().size(15.0).color(self.colors.palette.text)).truncate());
+        ui.add(
+            egui::Label::new(
+                RichText::new(&e.name)
+                    .strong()
+                    .size(15.0)
+                    .color(self.colors.palette.text),
+            )
+            .truncate(),
+        );
         ui.add_space(6.0);
     }
 
     /// Card under the preview: type, size, dimensions or line count, dates,
     /// permissions.
     fn details_card(&self, ui: &mut Ui, preview: &Preview) {
-        let (Some(e), Some(info)) = (self.app.hovered(), &self.app.info) else { return };
+        let (Some(e), Some(info)) = (self.app.hovered(), &self.app.info) else {
+            return;
+        };
         let p = self.colors.palette;
         let kind = Kind::of(&e.name, e.is_dir);
         let mut rows: Vec<(&str, String)> = Vec::new();
         let type_name = match preview {
-            Preview::Text { language: Some(lang), .. } if lang != "Plain Text" => lang.clone(),
+            Preview::Text {
+                language: Some(lang),
+                ..
+            } if lang != "Plain Text" => lang.clone(),
             Preview::Hex(_) if kind == Kind::Other => "Binary file".into(),
             Preview::Archive(_) => match crate::archive::format_name(&e.name) {
                 Some(f) => format!("{f} archive"),
@@ -1297,13 +1638,24 @@ impl Gui {
             },
             _ => kind.describe(&e.name),
         };
-        rows.push(("Type", if e.is_symlink { format!("{type_name} (link)") } else { type_name }));
+        rows.push((
+            "Type",
+            if e.is_symlink {
+                format!("{type_name} (link)")
+            } else {
+                type_name
+            },
+        ));
         if let Some(size) = info.size {
             rows.push(("Size", human_size(size)));
         }
         match preview {
             Preview::Dir(entries) => rows.push(("Items", entries.len().to_string())),
-            Preview::Image { original: (w, h), source, .. } => {
+            Preview::Image {
+                original: (w, h),
+                source,
+                ..
+            } => {
                 rows.push(("Dimensions", format!("{w} × {h} px")));
                 if *source != "image" {
                     rows.push(("Preview", source.to_string()));
@@ -1314,9 +1666,18 @@ impl Gui {
                 rows.push(("Contains", format!("{}{more}", plural_files(listing.files))));
                 rows.push(("Unpacked", format!("{}{more}", human_size(listing.size))));
             }
-            Preview::Text { lines, truncated, .. } => {
+            Preview::Text {
+                lines, truncated, ..
+            } => {
                 let n = lines.len();
-                rows.push(("Lines", if *truncated { format!("first {n} shown") } else { n.to_string() }));
+                rows.push((
+                    "Lines",
+                    if *truncated {
+                        format!("first {n} shown")
+                    } else {
+                        n.to_string()
+                    },
+                ));
             }
             _ => {}
         }
@@ -1392,12 +1753,19 @@ impl Gui {
                 Mode::Mark { .. } => self.colors.mark,
                 Mode::QuickLook => self.colors.palette.accent,
             };
-            egui::Frame::NONE.fill(badge_color).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 2)).show(
-                ui,
-                |ui| {
-                    ui.label(RichText::new(self.mode.label()).monospace().strong().size(12.0).color(Color32::BLACK));
-                },
-            );
+            egui::Frame::NONE
+                .fill(badge_color)
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(self.mode.label())
+                            .monospace()
+                            .strong()
+                            .size(12.0)
+                            .color(Color32::BLACK),
+                    );
+                });
             ui.add_space(4.0);
 
             match self.mode {
@@ -1418,7 +1786,11 @@ impl Gui {
                     ui.label(RichText::new("↑↓ / C-n C-p  move    Enter  go    Esc  close").weak());
                 }
                 Mode::Mark { set } => {
-                    let text = if set { "press a letter to bookmark this place" } else { "press a bookmark letter, ' to go back" };
+                    let text = if set {
+                        "press a letter to bookmark this place"
+                    } else {
+                        "press a bookmark letter, ' to go back"
+                    };
                     ui.label(RichText::new(format!("{text}    Esc  cancel")).weak());
                 }
                 _ => {
@@ -1452,13 +1824,25 @@ impl Gui {
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(10, 2))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(facts.join("  ·  ")).monospace().size(12.0).color(p.weak));
+                        ui.label(
+                            RichText::new(facts.join("  ·  "))
+                                .monospace()
+                                .size(12.0)
+                                .color(p.weak),
+                        );
                     });
                 if !self.app.marks.is_empty() {
-                    ui.label(RichText::new(format!("{} marked", self.app.marks.len())).color(self.colors.mark));
+                    ui.label(
+                        RichText::new(format!("{} marked", self.app.marks.len()))
+                            .color(self.colors.mark),
+                    );
                 }
                 if let Some(cb) = &self.app.clipboard {
-                    let (text, color) = if cb.cut { ("cut", self.colors.cut) } else { ("yanked", self.colors.yank) };
+                    let (text, color) = if cb.cut {
+                        ("cut", self.colors.cut)
+                    } else {
+                        ("yanked", self.colors.yank)
+                    };
                     ui.label(RichText::new(format!("{} {text}", cb.paths.len())).color(color));
                 }
                 // Right-to-left layout: items appear in reverse order.
@@ -1469,7 +1853,11 @@ impl Gui {
                             let mut text = format!("{} / {}", human_size(done), human_size(total));
                             if rate > 0.0 && done < total {
                                 let eta = (total - done) as f64 / rate;
-                                text.push_str(&format!("  ·  {}/s  ·  {}", human_size(rate as u64), short_duration(eta)));
+                                text.push_str(&format!(
+                                    "  ·  {}/s  ·  {}",
+                                    human_size(rate as u64),
+                                    short_duration(eta)
+                                ));
                             }
                             ui.label(RichText::new(text).monospace().weak());
                             ui.add(
@@ -1477,14 +1865,20 @@ impl Gui {
                                     .desired_width(140.0)
                                     .desired_height(12.0)
                                     .fill(self.colors.yank)
-                                    .text(RichText::new(format!("{:.0}%", frac * 100.0)).size(10.0)),
+                                    .text(
+                                        RichText::new(format!("{:.0}%", frac * 100.0)).size(10.0),
+                                    ),
                             );
                         }
                         _ => {
                             ui.add(egui::Spinner::new().size(12.0));
                         }
                     }
-                    let label = if task.cancelling { "Cancelling" } else { task.label };
+                    let label = if task.cancelling {
+                        "Cancelling"
+                    } else {
+                        task.label
+                    };
                     ui.label(RichText::new(format!("{label}…")).weak());
                 }
                 if self.app.show_hidden {
@@ -1509,22 +1903,35 @@ impl Gui {
             .anchor(Align2::RIGHT_BOTTOM, [-12.0, -36.0])
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    egui::Grid::new("which_key_grid").spacing([16.0, 4.0]).show(ui, |ui| {
-                        for (keys, desc) in options {
-                            ui.label(RichText::new(keys).monospace().strong().color(self.colors.mark));
-                            ui.label(desc);
-                            ui.end_row();
-                        }
-                    });
+                    egui::Grid::new("which_key_grid")
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for (keys, desc) in options {
+                                ui.label(
+                                    RichText::new(keys)
+                                        .monospace()
+                                        .strong()
+                                        .color(self.colors.mark),
+                                );
+                                ui.label(desc);
+                                ui.end_row();
+                            }
+                        });
                 });
             });
     }
 
     /// Modal listing what `d` / `D` is about to remove.
     fn confirm_dialog(&self, ctx: &Context) {
-        let Mode::Confirm(kind) = self.mode else { return };
+        let Mode::Confirm(kind) = self.mode else {
+            return;
+        };
         let n = self.confirm_targets.len();
-        let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+        let what = if n == 1 {
+            "1 item".to_string()
+        } else {
+            format!("{n} items")
+        };
         let (title, color) = match kind {
             Confirm::Trash => (format!("Move {what} to Trash?"), self.colors.mark),
             Confirm::Delete => (format!("Permanently delete {what}?"), self.colors.cut),
@@ -1548,7 +1955,11 @@ impl Gui {
                     ui.colored_label(self.colors.cut, "This cannot be undone.");
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("y  confirm      n / Esc  cancel").monospace().weak());
+                ui.label(
+                    RichText::new("y  confirm      n / Esc  cancel")
+                        .monospace()
+                        .weak(),
+                );
             });
     }
 
@@ -1566,14 +1977,20 @@ impl Gui {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Edit names on the right, one per line. Keep the line count the same.").weak(),
+                    RichText::new(
+                        "Edit names on the right, one per line. Keep the line count the same.",
+                    )
+                    .weak(),
                 );
                 ui.add_space(6.0);
                 ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             ui.add_space(4.0); // line up with the text box's inner margin
-                            ui.add(egui::Label::new(RichText::new(&bulk.original).monospace().weak()).extend());
+                            ui.add(
+                                egui::Label::new(RichText::new(&bulk.original).monospace().weak())
+                                    .extend(),
+                            );
                         });
                         ui.add_space(8.0);
                         let edit = egui::TextEdit::multiline(&mut bulk.text)
@@ -1595,7 +2012,10 @@ impl Gui {
                     if ui.button("Cancel  (Esc)").clicked() {
                         finish = Some(false);
                     }
-                    ui.label(RichText::new("Tip: set general.editor in :config to use your own editor.").weak());
+                    ui.label(
+                        RichText::new("Tip: set general.editor in :config to use your own editor.")
+                            .weak(),
+                    );
                 });
             });
         if let Some(apply) = finish {
@@ -1668,9 +2088,20 @@ fn key_tokens(ctx: &Context) -> Vec<String> {
         for ev in &i.events {
             match ev {
                 egui::Event::Text(t) => {
-                    out.extend(t.chars().map(|c| if c == ' ' { "<Space>".into() } else { c.to_string() }));
+                    out.extend(t.chars().map(|c| {
+                        if c == ' ' {
+                            "<Space>".into()
+                        } else {
+                            c.to_string()
+                        }
+                    }));
                 }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
                     out.extend(special_key(*key, *modifiers));
                 }
                 _ => {}
@@ -1718,9 +2149,15 @@ fn highlighted_job(ui: &Ui, lines: &[Vec<crate::preview::Span>]) -> egui::text::
     let width = lines.len().to_string().len();
     let mut job = LayoutJob::default();
     for (i, line) in lines.iter().enumerate() {
-        job.append(&format!("{:>width$}  ", i + 1), 0.0, TextFormat::simple(font.clone(), gutter));
+        job.append(
+            &format!("{:>width$}  ", i + 1),
+            0.0,
+            TextFormat::simple(font.clone(), gutter),
+        );
         for span in line {
-            let color = span.color.map_or(normal, |[r, g, b]| Color32::from_rgb(r, g, b));
+            let color = span
+                .color
+                .map_or(normal, |[r, g, b]| Color32::from_rgb(r, g, b));
             job.append(&span.text, 0.0, TextFormat::simple(font.clone(), color));
         }
         job.append("\n", 0.0, TextFormat::simple(font.clone(), normal));
@@ -1729,7 +2166,9 @@ fn highlighted_job(ui: &Ui, lines: &[Vec<crate::preview::Span>]) -> egui::text::
 }
 
 fn config_stamp() -> Option<SystemTime> {
-    std::fs::metadata(config::path()).and_then(|m| m.modified()).ok()
+    std::fs::metadata(config::path())
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// Seconds left, as "40s", "3m 05s" or "1h 12m".
@@ -1745,7 +2184,13 @@ fn short_duration(secs: f64) -> String {
 /// Draw an image with rounded corners and a soft shadow, as large as fits
 /// but never bigger than its own pixels. Centered; at the top of the space
 /// unless `center_vertically`.
-fn paint_image(ui: &mut Ui, tex: egui::TextureId, pixels: egui::Vec2, center_vertically: bool, dark: bool) {
+fn paint_image(
+    ui: &mut Ui,
+    tex: egui::TextureId,
+    pixels: egui::Vec2,
+    center_vertically: bool,
+    dark: bool,
+) {
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
     let avail = area.shrink(8.0);
@@ -1753,9 +2198,15 @@ fn paint_image(ui: &mut Ui, tex: egui::TextureId, pixels: egui::Vec2, center_ver
     if natural.x <= 0.0 || natural.y <= 0.0 || avail.width() <= 0.0 || avail.height() <= 0.0 {
         return;
     }
-    let scale = (avail.width() / natural.x).min(avail.height() / natural.y).min(1.0);
+    let scale = (avail.width() / natural.x)
+        .min(avail.height() / natural.y)
+        .min(1.0);
     let size = natural * scale;
-    let top = if center_vertically { avail.center().y - size.y / 2.0 } else { avail.top() };
+    let top = if center_vertically {
+        avail.center().y - size.y / 2.0
+    } else {
+        avail.top()
+    };
     let rect = egui::Rect::from_min_size(egui::pos2(avail.center().x - size.x / 2.0, top), size);
     let radius = 10.0_f32.min(size.min_elem() / 4.0);
     let shadow = egui::Shadow {
@@ -1765,9 +2216,20 @@ fn paint_image(ui: &mut Ui, tex: egui::TextureId, pixels: egui::Vec2, center_ver
         color: Color32::from_black_alpha(if dark { 120 } else { 45 }),
     };
     ui.painter().add(shadow.as_shape(rect, radius));
-    egui::Image::new(egui::load::SizedTexture::new(tex, size)).corner_radius(radius).paint_at(ui, rect);
-    let edge = if dark { Color32::from_white_alpha(14) } else { Color32::from_black_alpha(20) };
-    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    egui::Image::new(egui::load::SizedTexture::new(tex, size))
+        .corner_radius(radius)
+        .paint_at(ui, rect);
+    let edge = if dark {
+        Color32::from_white_alpha(14)
+    } else {
+        Color32::from_black_alpha(20)
+    };
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// A key name in a small rounded box, for hints.
@@ -1783,7 +2245,11 @@ fn key_chip(ui: &mut Ui, keys: &str, p: &Palette) {
 }
 
 fn plural_files(n: usize) -> String {
-    if n == 1 { "1 file".into() } else { format!("{n} files") }
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
 }
 
 /// `/Users/me/x` → `~/x`, for display.
@@ -1796,7 +2262,9 @@ fn tilde(p: &Path) -> String {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1816,7 +2284,8 @@ struct RowStyle {
 /// One full-width, clickable row for a file or folder: a rounded pill when
 /// selected, a colored icon, the name, and the size on the right.
 fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::Response {
-    let (full, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let (full, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     if !ui.is_rect_visible(full) {
         return resp;
     }
@@ -1828,7 +2297,12 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         let fill = if style.active { p.selection } else { p.surface };
         painter.rect_filled(rect, radius, fill);
         if style.marked {
-            painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, colors.mark), egui::StrokeKind::Inside);
+            painter.rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(1.0, colors.mark),
+                egui::StrokeKind::Inside,
+            );
         }
     } else if style.marked {
         painter.rect_filled(rect, radius, colors.mark.gamma_multiply(0.16));
@@ -1838,10 +2312,15 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     let bar_color = if style.marked {
         Some(colors.mark)
     } else {
-        style.clip.map(|cut| if cut { colors.cut } else { colors.yank })
+        style
+            .clip
+            .map(|cut| if cut { colors.cut } else { colors.yank })
     };
     if let Some(c) = bar_color {
-        let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(3.0, rect.height() - 10.0));
+        let bar = egui::Rect::from_min_size(
+            rect.min + egui::vec2(0.0, 5.0),
+            egui::vec2(3.0, rect.height() - 10.0),
+        );
         painter.rect_filled(bar, 1.5, c);
     }
 
@@ -1867,14 +2346,20 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     if dim {
         icon_color = icon_color.gamma_multiply(0.55);
     }
-    let icon_rect =
-        egui::Rect::from_center_size(rect.left_center() + egui::vec2(18.0 + style.indent, 0.0), egui::vec2(15.0, 15.0));
+    let icon_rect = egui::Rect::from_center_size(
+        rect.left_center() + egui::vec2(18.0 + style.indent, 0.0),
+        egui::vec2(15.0, 15.0),
+    );
     style::paint_icon(painter, icon_rect, kind, icon_color);
 
     let font = FontId::proportional(14.0);
     let size_text = (style.show_size && !e.is_dir).then(|| human_size(e.size));
     let size_width = size_text.as_ref().map_or(0.0, |t| {
-        painter.layout_no_wrap(t.clone(), font.clone(), p.weak).size().x + 20.0
+        painter
+            .layout_no_wrap(t.clone(), font.clone(), p.weak)
+            .size()
+            .x
+            + 20.0
     });
     // Cut long names with "…" instead of running under the size column.
     let name_left = rect.left() + 34.0 + style.indent;
@@ -1882,10 +2367,24 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font.clone(), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
     let galley = painter.layout_job(job);
-    painter.galley(egui::pos2(name_left, rect.center().y - galley.size().y / 2.0), galley, color);
+    painter.galley(
+        egui::pos2(name_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
     if let Some(t) = size_text {
-        let size_color = if style.selected && style.active { p.selection_text.gamma_multiply(0.7) } else { p.weak };
-        painter.text(rect.right_center() - egui::vec2(10.0, 0.0), Align2::RIGHT_CENTER, t, font, size_color);
+        let size_color = if style.selected && style.active {
+            p.selection_text.gamma_multiply(0.7)
+        } else {
+            p.weak
+        };
+        painter.text(
+            rect.right_center() - egui::vec2(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            t,
+            font,
+            size_color,
+        );
     }
     resp
 }
@@ -1928,12 +2427,27 @@ impl eframe::App for Gui {
         let width = ui.available_width();
 
         let p = self.colors.palette;
-        let frame = |fill, x, y| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(x, y));
-        egui::Panel::top("path_bar").frame(frame(p.bg, 10, 8)).show(ui, |ui| {
-            clicks.extend(self.path_bar(ui));
-        });
+        let frame = |fill, x, y| {
+            egui::Frame::NONE
+                .fill(fill)
+                .inner_margin(egui::Margin::symmetric(x, y))
+        };
+        if self.own_titlebar() {
+            egui::Panel::top("titlebar")
+                .frame(egui::Frame::NONE.fill(p.bg))
+                .show_separator_line(false)
+                .exact_size(TITLEBAR_HEIGHT / ctx.zoom_factor())
+                .show(ui, |ui| self.titlebar(ui));
+        }
+        egui::Panel::top("path_bar")
+            .frame(frame(p.bg, 10, 8))
+            .show(ui, |ui| {
+                clicks.extend(self.path_bar(ui));
+            });
         self.update_free_space();
-        egui::Panel::bottom("status_bar").frame(frame(p.bg, 10, 6)).show(ui, |ui| self.status_bar(ui));
+        egui::Panel::bottom("status_bar")
+            .frame(frame(p.bg, 10, 6))
+            .show(ui, |ui| self.status_bar(ui));
         // Same 1:4:3 proportions yazi uses by default; panes are resizable.
         // egui remembers a panel's width in points. When the window width
         // changes, forget it so the panes are laid out again from their
@@ -1957,13 +2471,18 @@ impl eframe::App for Gui {
             .show(ui, |ui| clicks.extend(self.preview_pane(ui)));
         // Remember widths the user drags to, as proportions.
         if !resized && width > 0.0 {
-            self.pane_frac = [left.response.rect.width() / width, right.response.rect.width() / width];
+            self.pane_frac = [
+                left.response.rect.width() / width,
+                right.response.rect.width() / width,
+            ];
         }
         let mut rows = self.page_rows;
-        egui::CentralPanel::default().frame(frame(p.bg, 6, 6)).show(ui, |ui| {
-            rows = (ui.available_height() / ROW_HEIGHT) as usize;
-            clicks.extend(self.current_pane(ui));
-        });
+        egui::CentralPanel::default()
+            .frame(frame(p.bg, 6, 6))
+            .show(ui, |ui| {
+                rows = (ui.available_height() / ROW_HEIGHT) as usize;
+                clicks.extend(self.current_pane(ui));
+            });
         self.page_rows = rows;
 
         clicks.extend(self.quick_look(&ctx));

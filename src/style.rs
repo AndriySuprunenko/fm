@@ -87,7 +87,11 @@ impl Palette {
     /// egui visuals built from this palette, so popups, scroll bars and the
     /// built-in widgets match the panes.
     pub fn visuals(&self) -> egui::Visuals {
-        let mut v = if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        let mut v = if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
         v.override_text_color = Some(self.text);
         v.weak_text_color = Some(self.weak);
         v.panel_fill = self.bg;
@@ -96,8 +100,18 @@ impl Palette {
         v.window_corner_radius = CornerRadius::same(12);
         v.menu_corner_radius = CornerRadius::same(10);
         let shadow_alpha = if self.dark { 110 } else { 40 };
-        v.window_shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(shadow_alpha) };
-        v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(shadow_alpha) };
+        v.window_shadow = Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_alpha),
+        };
+        v.popup_shadow = Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_alpha),
+        };
         v.extreme_bg_color = self.side;
         v.faint_bg_color = self.surface;
         v.hyperlink_color = self.accent;
@@ -109,7 +123,11 @@ impl Palette {
         w.noninteractive.weak_bg_fill = self.surface;
         w.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
         w.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
-        for (state, fill) in [(&mut w.inactive, self.surface), (&mut w.hovered, self.hover), (&mut w.active, self.selection)] {
+        for (state, fill) in [
+            (&mut w.inactive, self.surface),
+            (&mut w.hovered, self.hover),
+            (&mut w.active, self.selection),
+        ] {
             state.bg_fill = fill;
             state.weak_bg_fill = fill;
             state.corner_radius = CornerRadius::same(7);
@@ -139,7 +157,9 @@ pub enum Kind {
 }
 
 /// Names accepted in `[theme.icons]`.
-pub const KIND_NAMES: [&str; 9] = ["folder", "code", "text", "image", "video", "audio", "archive", "data", "other"];
+pub const KIND_NAMES: [&str; 9] = [
+    "folder", "code", "text", "image", "video", "audio", "archive", "data", "other",
+];
 
 impl Kind {
     pub const ALL: [Kind; 9] = [
@@ -159,24 +179,37 @@ impl Kind {
             return Kind::Folder;
         }
         let lower = name.to_ascii_lowercase();
-        let ext = Path::new(&lower).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = Path::new(&lower)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
         match ext {
-            "rs" | "py" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm"
-            | "swift" | "java" | "kt" | "rb" | "php" | "sh" | "bash" | "zsh" | "fish" | "lua" | "vim" | "zig" | "hs"
-            | "ex" | "exs" | "erl" | "cs" | "scala" | "dart" | "r" | "sql" | "html" | "css" | "scss" | "vue"
-            | "svelte" | "nix" | "pl" => Kind::Code,
-            "md" | "markdown" | "txt" | "rst" | "org" | "tex" | "pdf" | "doc" | "docx" | "rtf" | "pages" | "epub"
-            | "log" => Kind::Text,
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "icns" | "tif" | "tiff" | "heic" | "heif"
-            | "svg" | "avif" | "psd" | "raw" => Kind::Image,
+            "rs" | "py" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go" | "c" | "h" | "cc" | "cpp"
+            | "hpp" | "m" | "mm" | "swift" | "java" | "kt" | "rb" | "php" | "sh" | "bash"
+            | "zsh" | "fish" | "lua" | "vim" | "zig" | "hs" | "ex" | "exs" | "erl" | "cs"
+            | "scala" | "dart" | "r" | "sql" | "html" | "css" | "scss" | "vue" | "svelte"
+            | "nix" | "pl" => Kind::Code,
+            "md" | "markdown" | "txt" | "rst" | "org" | "tex" | "pdf" | "doc" | "docx" | "rtf"
+            | "pages" | "epub" | "log" => Kind::Text,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "icns" | "tif" | "tiff"
+            | "heic" | "heif" | "svg" | "avif" | "psd" | "raw" => Kind::Image,
             "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" => Kind::Video,
             "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "aiff" => Kind::Audio,
-            "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "dmg" | "iso" | "pkg" | "deb"
-            | "rpm" | "jar" => Kind::Archive,
-            "json" | "toml" | "yaml" | "yml" | "xml" | "csv" | "tsv" | "ini" | "conf" | "cfg" | "lock" | "env"
-            | "plist" | "db" | "sqlite" | "xls" | "xlsx" | "numbers" => Kind::Data,
-            _ if matches!(lower.as_str(), "makefile" | "dockerfile" | "justfile" | "rakefile") => Kind::Code,
-            _ if lower.starts_with("readme") || lower.starts_with("license") || lower.starts_with("changelog") => {
+            "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "dmg" | "iso"
+            | "pkg" | "deb" | "rpm" | "jar" => Kind::Archive,
+            "json" | "toml" | "yaml" | "yml" | "xml" | "csv" | "tsv" | "ini" | "conf" | "cfg"
+            | "lock" | "env" | "plist" | "db" | "sqlite" | "xls" | "xlsx" | "numbers" => Kind::Data,
+            _ if matches!(
+                lower.as_str(),
+                "makefile" | "dockerfile" | "justfile" | "rakefile"
+            ) =>
+            {
+                Kind::Code
+            }
+            _ if lower.starts_with("readme")
+                || lower.starts_with("license")
+                || lower.starts_with("changelog") =>
+            {
                 Kind::Text
             }
             _ => Kind::Other,
@@ -205,7 +238,10 @@ impl Kind {
 
     /// For the details card: "Folder", "PNG image", "ZIP archive" …
     pub fn describe(self, name: &str) -> String {
-        let ext = Path::new(name).extension().and_then(|e| e.to_str()).map(str::to_ascii_uppercase);
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_uppercase);
         let noun = match self {
             Kind::Folder => return "Folder".into(),
             Kind::Image => "image",
@@ -231,12 +267,19 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: Kind, color: Color32) {
         let w = s * 1.0;
         let h = s * 0.78;
         let body = Rect::from_center_size(c + Vec2::new(0.0, s * 0.06), Vec2::new(w, h));
-        let tab = Rect::from_min_size(body.min - Vec2::new(0.0, s * 0.12), Vec2::new(w * 0.45, s * 0.3));
+        let tab = Rect::from_min_size(
+            body.min - Vec2::new(0.0, s * 0.12),
+            Vec2::new(w * 0.45, s * 0.3),
+        );
         painter.rect_filled(tab, CornerRadius::same(2), color.gamma_multiply(0.7));
         painter.rect_filled(body, CornerRadius::same(3), color);
         // A lighter front flap gives it some depth.
         let flap = Rect::from_min_max(Pos2::new(body.min.x, body.min.y + h * 0.28), body.max);
-        painter.rect_filled(flap, CornerRadius::same(3), color.lerp_to_gamma(Color32::WHITE, 0.18));
+        painter.rect_filled(
+            flap,
+            CornerRadius::same(3),
+            color.lerp_to_gamma(Color32::WHITE, 0.18),
+        );
         return;
     }
     let w = s * 0.78;
@@ -250,7 +293,11 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: Kind, color: Color32) {
         page.right_bottom(),
         page.left_bottom(),
     ];
-    painter.add(egui::Shape::convex_polygon(pts, color.gamma_multiply(0.28), Stroke::new(1.2, color)));
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        color.gamma_multiply(0.28),
+        Stroke::new(1.2, color),
+    ));
     painter.add(egui::Shape::convex_polygon(
         vec![
             Pos2::new(page.right() - fold, page.top()),
@@ -265,7 +312,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: Kind, color: Color32) {
         for (i, len) in [0.55, 0.4].iter().enumerate() {
             let y = page.top() + s * (0.55 + 0.18 * i as f32);
             let x0 = page.left() + s * 0.14;
-            painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + w * len, y)], Stroke::new(1.2, color));
+            painter.line_segment(
+                [Pos2::new(x0, y), Pos2::new(x0 + w * len, y)],
+                Stroke::new(1.2, color),
+            );
         }
     }
 }

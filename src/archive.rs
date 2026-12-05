@@ -15,8 +15,9 @@ const MAX_ENTRIES: usize = 5000;
 
 /// Archive suffixes, longest first, so "a.tar.gz" loses ".tar.gz".
 const SUFFIXES: &[&str] = &[
-    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tgz", ".tbz2", ".tbz", ".txz", ".tzst", ".tar",
-    ".zip", ".7z", ".rar", ".jar", ".war", ".apk", ".xpi", ".cpio", ".iso", ".xar", ".pkg", ".cbz", ".cbr",
+    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".tgz", ".tbz2", ".tbz", ".txz",
+    ".tzst", ".tar", ".zip", ".7z", ".rar", ".jar", ".war", ".apk", ".xpi", ".cpio", ".iso",
+    ".xar", ".pkg", ".cbz", ".cbr",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +47,10 @@ pub fn is_archive(name: &str) -> bool {
 
 fn suffix(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
-    SUFFIXES.iter().copied().find(|s| lower.ends_with(s) && lower.len() > s.len())
+    SUFFIXES
+        .iter()
+        .copied()
+        .find(|s| lower.ends_with(s) && lower.len() > s.len())
 }
 
 /// "photos.tar.gz" → "TAR.GZ", for the details card.
@@ -100,8 +104,15 @@ pub fn list(path: &Path) -> Result<Listing, String> {
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !listing.truncated && !output.status.success() && raw.is_empty() {
         let err = String::from_utf8_lossy(&output.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("cannot read the archive");
-        return Err(last.trim_start_matches("tar: ").trim_start_matches("bsdtar: ").to_string());
+        let last = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("cannot read the archive");
+        return Err(last
+            .trim_start_matches("tar: ")
+            .trim_start_matches("bsdtar: ")
+            .to_string());
     }
     listing.items = tree(raw);
     Ok(listing)
@@ -112,18 +123,29 @@ pub fn list(path: &Path) -> Result<Listing, String> {
 /// (`-rw-r--r-- me/staff 1234 2024-12-03 12:00 dir/file`).
 fn parse_line(line: &str) -> Option<Item> {
     let mode = line.split_whitespace().next()?;
-    let gnu = line.split_whitespace().nth(1).is_some_and(|f| f.contains('/'));
+    let gnu = line
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|f| f.contains('/'));
     let (size_field, name_field) = if gnu { (2, 5) } else { (4, 8) };
     let size = line.split_whitespace().nth(size_field)?.parse().ok()?;
     let name = rest_after_fields(line, name_field)?;
     // Links show as "name -> target".
     let name = if mode.starts_with('l') || mode.starts_with('h') {
-        name.split(" -> ").next().unwrap_or(name).split(" link to ").next().unwrap_or(name)
+        name.split(" -> ")
+            .next()
+            .unwrap_or(name)
+            .split(" link to ")
+            .next()
+            .unwrap_or(name)
     } else {
         name
     };
     let is_dir = mode.starts_with('d') || name.ends_with('/');
-    let path = name.trim_end_matches('/').trim_start_matches("./").to_string();
+    let path = name
+        .trim_end_matches('/')
+        .trim_start_matches("./")
+        .to_string();
     (!path.is_empty() && path != ".").then_some(Item { path, size, is_dir })
 }
 
@@ -141,15 +163,22 @@ fn rest_after_fields(line: &str, n: usize) -> Option<&str> {
 
 /// Add folders that zip files often leave out, and sort as a tree.
 fn tree(mut items: Vec<Item>) -> Vec<Item> {
-    let mut dirs: std::collections::HashSet<String> =
-        items.iter().filter(|i| i.is_dir).map(|i| i.path.clone()).collect();
+    let mut dirs: std::collections::HashSet<String> = items
+        .iter()
+        .filter(|i| i.is_dir)
+        .map(|i| i.path.clone())
+        .collect();
     let mut missing = Vec::new();
     for item in &items {
         let mut p = item.path.as_str();
         while let Some(i) = p.rfind('/') {
             p = &p[..i];
             if dirs.insert(p.to_string()) {
-                missing.push(Item { path: p.to_string(), size: 0, is_dir: true });
+                missing.push(Item {
+                    path: p.to_string(),
+                    size: 0,
+                    is_dir: true,
+                });
             }
         }
     }
@@ -162,7 +191,11 @@ fn tree(mut items: Vec<Item>) -> Vec<Item> {
 }
 
 fn key(i: &Item) -> String {
-    if i.is_dir { format!("{}/", i.path) } else { i.path.clone() }
+    if i.is_dir {
+        format!("{}/", i.path)
+    } else {
+        i.path.clone()
+    }
 }
 
 /// Extract `archive` into `dir`. If everything is inside one top-level
@@ -171,7 +204,11 @@ fn key(i: &Item) -> String {
 /// overwrites: names that are taken get a `_1` suffix. Returns what was
 /// created.
 pub fn extract(archive: &Path, dir: &Path) -> Result<PathBuf, String> {
-    let name = archive.file_name().map(OsStr::to_string_lossy).unwrap_or_default().into_owned();
+    let name = archive
+        .file_name()
+        .map(OsStr::to_string_lossy)
+        .unwrap_or_default()
+        .into_owned();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -181,14 +218,29 @@ pub fn extract(archive: &Path, dir: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(&tmp);
         Err(e)
     };
-    let out = match tar().arg("-xf").arg(archive).arg("-C").arg(&tmp).stdin(Stdio::null()).output() {
+    let out = match tar()
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .output()
+    {
         Ok(o) => o,
         Err(e) => return cleanup(format!("cannot run tar: {e}")),
     };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("tar failed");
-        return cleanup(last.trim_start_matches("tar: ").trim_start_matches("bsdtar: ").to_string());
+        let last = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("tar failed");
+        return cleanup(
+            last.trim_start_matches("tar: ")
+                .trim_start_matches("bsdtar: ")
+                .to_string(),
+        );
     }
     let top: Vec<_> = match std::fs::read_dir(&tmp) {
         Ok(rd) => rd.filter_map(Result::ok).map(|e| e.path()).collect(),
@@ -202,7 +254,11 @@ pub fn extract(archive: &Path, dir: &Path) -> Result<PathBuf, String> {
         })
     } else {
         let base = stem(&name);
-        let base = if base.is_empty() || base == name { format!("{name} contents") } else { base.to_string() };
+        let base = if base.is_empty() || base == name {
+            format!("{name} contents")
+        } else {
+            base.to_string()
+        };
         let dest = crate::ops::unique_dest(dir, OsStr::new(&base));
         std::fs::rename(&tmp, &dest).map(|()| dest)
     };
@@ -215,22 +271,50 @@ mod tests {
 
     #[test]
     fn parses_bsdtar_and_gnu_lines() {
-        let bsd = parse_line("-rw-r--r--  0 me     staff    1234 Dec  3 12:00 dir/my file.txt").unwrap();
-        assert_eq!(bsd, Item { path: "dir/my file.txt".into(), size: 1234, is_dir: false });
+        let bsd =
+            parse_line("-rw-r--r--  0 me     staff    1234 Dec  3 12:00 dir/my file.txt").unwrap();
+        assert_eq!(
+            bsd,
+            Item {
+                path: "dir/my file.txt".into(),
+                size: 1234,
+                is_dir: false
+            }
+        );
         let dir = parse_line("drwxr-xr-x  0 me     staff       0 Dec  3 12:00 dir/").unwrap();
         assert!(dir.is_dir && dir.path == "dir");
         let gnu = parse_line("-rw-r--r-- me/staff 99 2024-12-03 12:00 ./a/b.rs").unwrap();
-        assert_eq!(gnu, Item { path: "a/b.rs".into(), size: 99, is_dir: false });
+        assert_eq!(
+            gnu,
+            Item {
+                path: "a/b.rs".into(),
+                size: 99,
+                is_dir: false
+            }
+        );
         let link = parse_line("lrwxr-xr-x  0 me staff 0 Dec  3 12:00 l -> target").unwrap();
         assert_eq!(link.path, "l");
     }
 
     #[test]
     fn tree_adds_missing_folders_in_order() {
-        let f = |p: &str| Item { path: p.into(), size: 1, is_dir: false };
+        let f = |p: &str| Item {
+            path: p.into(),
+            size: 1,
+            is_dir: false,
+        };
         let items = tree(vec![f("a/b/c.txt"), f("a-b"), f("a/z")]);
         let paths: Vec<_> = items.iter().map(|i| (i.path.as_str(), i.is_dir)).collect();
-        assert_eq!(paths, [("a-b", false), ("a", true), ("a/b", true), ("a/b/c.txt", false), ("a/z", false)]);
+        assert_eq!(
+            paths,
+            [
+                ("a-b", false),
+                ("a", true),
+                ("a/b", true),
+                ("a/b/c.txt", false),
+                ("a/z", false)
+            ]
+        );
     }
 
     #[test]
@@ -243,13 +327,22 @@ mod tests {
 
     #[test]
     fn lists_and_extracts_a_real_archive() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let d = std::env::temp_dir().join(format!("fm-archive-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(d.join("src/proj/sub")).unwrap();
         std::fs::write(d.join("src/proj/sub/a.txt"), "hello").unwrap();
         std::fs::write(d.join("src/proj/b.txt"), "hi").unwrap();
         let tgz = d.join("proj.tar.gz");
-        let ok = Command::new("tar").arg("-czf").arg(&tgz).arg("-C").arg(d.join("src")).arg("proj").status();
+        let ok = Command::new("tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(d.join("src"))
+            .arg("proj")
+            .status();
         if !ok.is_ok_and(|s| s.success()) {
             return; // no tar on this machine
         }
@@ -261,7 +354,10 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let made = extract(&tgz, &out).unwrap();
         assert_eq!(made, out.join("proj"));
-        assert_eq!(std::fs::read_to_string(out.join("proj/sub/a.txt")).unwrap(), "hello");
+        assert_eq!(
+            std::fs::read_to_string(out.join("proj/sub/a.txt")).unwrap(),
+            "hello"
+        );
         // Again: the name is taken, so it gets a suffix.
         assert_eq!(extract(&tgz, &out).unwrap(), out.join("proj_1"));
         std::fs::remove_dir_all(&d).unwrap();

@@ -94,7 +94,9 @@ pub fn apply(op: Op, dir: Direction) -> (Op, Vec<String>) {
         if let Step::Move { .. } = op.steps[idx] {
             let mut batch = Vec::new();
             while i < order.len() {
-                let Step::Move { from, to } = &op.steps[order[i]] else { break };
+                let Step::Move { from, to } = &op.steps[order[i]] else {
+                    break;
+                };
                 batch.push((order[i], from.clone(), to.clone()));
                 i += 1;
             }
@@ -116,20 +118,45 @@ pub fn apply(op: Op, dir: Direction) -> (Op, Vec<String>) {
             continue;
         }
         out[idx] = match (&op.steps[idx], dir) {
-            (Step::Trash { path, trashed: Some(t) }, Direction::Undo) => match ops::restore(t, path) {
-                Ok(()) => Some(Step::Trash { path: path.clone(), trashed: None }),
+            (
+                Step::Trash {
+                    path,
+                    trashed: Some(t),
+                },
+                Direction::Undo,
+            ) => match ops::restore(t, path) {
+                Ok(()) => Some(Step::Trash {
+                    path: path.clone(),
+                    trashed: None,
+                }),
                 Err(e) => fail(&mut errors, path, e),
             },
-            (Step::Trash { path, trashed: None }, Direction::Undo) => {
-                errors.push(format!("{}: can't tell where it went in the Trash", name(path)));
+            (
+                Step::Trash {
+                    path,
+                    trashed: None,
+                },
+                Direction::Undo,
+            ) => {
+                errors.push(format!(
+                    "{}: can't tell where it went in the Trash",
+                    name(path)
+                ));
                 None
             }
-            (Step::Trash { path, .. }, Direction::Redo) | (Step::Create { path, .. }, Direction::Undo) => {
+            (Step::Trash { path, .. }, Direction::Redo)
+            | (Step::Create { path, .. }, Direction::Undo) => {
                 match ops::trash_one(path) {
                     // Without a known Trash location it can't come back again.
                     Ok(Some(t)) => Some(match &op.steps[idx] {
-                        Step::Trash { .. } => Step::Trash { path: path.clone(), trashed: Some(t) },
-                        _ => Step::Create { path: path.clone(), trashed: Some(t) },
+                        Step::Trash { .. } => Step::Trash {
+                            path: path.clone(),
+                            trashed: Some(t),
+                        },
+                        _ => Step::Create {
+                            path: path.clone(),
+                            trashed: Some(t),
+                        },
                     }),
                     Ok(None) => None,
                     Err(e) => {
@@ -138,19 +165,43 @@ pub fn apply(op: Op, dir: Direction) -> (Op, Vec<String>) {
                     }
                 }
             }
-            (Step::Create { path, trashed: Some(t) }, Direction::Redo) => match ops::restore(t, path) {
-                Ok(()) => Some(Step::Create { path: path.clone(), trashed: None }),
+            (
+                Step::Create {
+                    path,
+                    trashed: Some(t),
+                },
+                Direction::Redo,
+            ) => match ops::restore(t, path) {
+                Ok(()) => Some(Step::Create {
+                    path: path.clone(),
+                    trashed: None,
+                }),
                 Err(e) => fail(&mut errors, path, e),
             },
-            (Step::Create { path, trashed: None }, Direction::Redo) => {
-                errors.push(format!("{}: can't tell where it went in the Trash", name(path)));
+            (
+                Step::Create {
+                    path,
+                    trashed: None,
+                },
+                Direction::Redo,
+            ) => {
+                errors.push(format!(
+                    "{}: can't tell where it went in the Trash",
+                    name(path)
+                ));
                 None
             }
             (Step::Move { .. }, _) => unreachable!("handled above"),
         };
         i += 1;
     }
-    (Op { label: op.label, steps: out.into_iter().flatten().collect() }, errors)
+    (
+        Op {
+            label: op.label,
+            steps: out.into_iter().flatten().collect(),
+        },
+        errors,
+    )
 }
 
 /// A path to put the cursor on after undo / redo.
@@ -170,7 +221,10 @@ fn fail(errors: &mut Vec<String>, path: &std::path::Path, e: std::io::Error) -> 
 }
 
 fn name(p: &std::path::Path) -> String {
-    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+    p.file_name()
+        .unwrap_or(p.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -179,7 +233,10 @@ mod tests {
     use std::fs;
 
     fn temp(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let d = std::env::temp_dir().join(format!("fm-undo-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         d
@@ -196,7 +253,10 @@ mod tests {
         let r = ops::execute_bulk_rename(&plan);
         assert!(r.errors.is_empty());
         assert_eq!(fs::read_to_string(&a).unwrap(), "B");
-        let op = Op { label: "rename".into(), steps: r.steps };
+        let op = Op {
+            label: "rename".into(),
+            steps: r.steps,
+        };
 
         let (op, errs) = apply(op, Direction::Undo);
         assert!(errs.is_empty(), "{errs:?}");
@@ -216,7 +276,13 @@ mod tests {
         fs::write(&a, "A").unwrap();
         fs::rename(&a, &b).unwrap();
         fs::write(&a, "new").unwrap(); // something else took the old name
-        let op = Op { label: "rename".into(), steps: vec![Step::Move { from: a.clone(), to: b.clone() }] };
+        let op = Op {
+            label: "rename".into(),
+            steps: vec![Step::Move {
+                from: a.clone(),
+                to: b.clone(),
+            }],
+        };
         let (op, errs) = apply(op, Direction::Undo);
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(op.steps.is_empty());
@@ -231,11 +297,23 @@ mod tests {
         let d = temp("restore");
         let (orig, gone) = (d.join("sub/file.txt"), d.join("trashed.txt"));
         fs::write(&gone, "x").unwrap();
-        let op = Op { label: "trash".into(), steps: vec![Step::Trash { path: orig.clone(), trashed: Some(gone) }] };
+        let op = Op {
+            label: "trash".into(),
+            steps: vec![Step::Trash {
+                path: orig.clone(),
+                trashed: Some(gone),
+            }],
+        };
         let (op, errs) = apply(op, Direction::Undo);
         assert!(errs.is_empty(), "{errs:?}");
         assert_eq!(fs::read_to_string(&orig).unwrap(), "x");
-        assert_eq!(op.steps, vec![Step::Trash { path: orig, trashed: None }]);
+        assert_eq!(
+            op.steps,
+            vec![Step::Trash {
+                path: orig,
+                trashed: None
+            }]
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -249,7 +327,10 @@ mod tests {
         let (steps, errs) = ops::trash(std::slice::from_ref(&f));
         assert!(errs.is_empty(), "{errs:?}");
         assert!(!f.exists());
-        let op = Op { label: "trash".into(), steps };
+        let op = Op {
+            label: "trash".into(),
+            steps,
+        };
         let (op, errs) = apply(op, Direction::Undo);
         assert!(errs.is_empty(), "{errs:?}");
         assert_eq!(fs::read_to_string(&f).unwrap(), "x");
@@ -263,7 +344,13 @@ mod tests {
     #[test]
     fn history_drops_redo_on_new_action() {
         let mut h = History::default();
-        let op = |l: &str| Op { label: l.into(), steps: vec![Step::Create { path: l.into(), trashed: None }] };
+        let op = |l: &str| Op {
+            label: l.into(),
+            steps: vec![Step::Create {
+                path: l.into(),
+                trashed: None,
+            }],
+        };
         h.record(op("a"));
         h.record(op("b"));
         let b = h.pop_undo().unwrap();

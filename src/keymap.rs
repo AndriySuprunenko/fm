@@ -13,7 +13,9 @@ use crate::config::{Keys, RunConfig};
 pub enum Mode {
     Normal,
     /// Range selection from `anchor` to the cursor.
-    Visual { anchor: usize },
+    Visual {
+        anchor: usize,
+    },
     /// Typing a `/` search query.
     Search,
     /// Typing a `:` command.
@@ -29,7 +31,9 @@ pub enum Mode {
     /// The fuzzy picker (`z` files, `Z` folders) is open.
     Finder,
     /// Waiting for a bookmark key after `m` (set) or `'` (go).
-    Mark { set: bool },
+    Mark {
+        set: bool,
+    },
     /// The big preview over the window (`<Space>`).
     QuickLook,
 }
@@ -60,7 +64,10 @@ impl Mode {
 
     /// Modes where keys go to the line editor.
     pub fn is_prompt(self) -> bool {
-        matches!(self, Mode::Search | Mode::Command | Mode::Rename | Mode::Create)
+        matches!(
+            self,
+            Mode::Search | Mode::Command | Mode::Rename | Mode::Create
+        )
     }
 }
 
@@ -122,7 +129,6 @@ pub enum Action {
     Run(usize),
 }
 
-
 pub struct DefaultBinding {
     pub name: &'static str,
     pub keys: &'static [&'static str],
@@ -133,58 +139,318 @@ pub struct DefaultBinding {
 /// The default keymap. `name` is what the config file uses; order is the
 /// order shown in the `?` help.
 pub const DEFAULTS: &[DefaultBinding] = &[
-    DefaultBinding { name: "down", keys: &["j", "<Down>"], action: Action::Down, desc: "move down" },
-    DefaultBinding { name: "up", keys: &["k", "<Up>"], action: Action::Up, desc: "move up" },
-    DefaultBinding { name: "leave", keys: &["h", "<Left>", "<BS>"], action: Action::Leave, desc: "parent folder" },
-    DefaultBinding { name: "enter", keys: &["l", "<Right>", "<CR>"], action: Action::Enter, desc: "open folder / file" },
-    DefaultBinding { name: "top", keys: &["gg", "<Home>"], action: Action::Top, desc: "first entry (N gg: line N)" },
-    DefaultBinding { name: "bottom", keys: &["G", "<End>"], action: Action::Bottom, desc: "last entry (N G: line N)" },
-    DefaultBinding { name: "half_page_down", keys: &["<C-d>"], action: Action::HalfPageDown, desc: "half page down" },
-    DefaultBinding { name: "half_page_up", keys: &["<C-u>"], action: Action::HalfPageUp, desc: "half page up" },
-    DefaultBinding { name: "page_down", keys: &["<C-f>", "<PageDown>"], action: Action::PageDown, desc: "page down" },
-    DefaultBinding { name: "page_up", keys: &["<C-b>", "<PageUp>"], action: Action::PageUp, desc: "page up" },
-    DefaultBinding { name: "back", keys: &["H"], action: Action::Back, desc: "back in history" },
-    DefaultBinding { name: "forward", keys: &["L"], action: Action::Forward, desc: "forward in history" },
-    DefaultBinding { name: "go_home", keys: &["gh"], action: Action::GoHome, desc: "go home" },
-    DefaultBinding { name: "go_downloads", keys: &["gd"], action: Action::GoDownloads, desc: "go to Downloads" },
-    DefaultBinding { name: "go_desktop", keys: &["gD"], action: Action::GoDesktop, desc: "go to Desktop" },
-    DefaultBinding { name: "go_root", keys: &["g/"], action: Action::GoRoot, desc: "go to /" },
-    DefaultBinding { name: "toggle_mark", keys: &["<Tab>"], action: Action::ToggleMark, desc: "mark / unmark, move down" },
-    DefaultBinding { name: "quick_look", keys: &["<Space>"], action: Action::QuickLook, desc: "big preview (Space / Esc closes, j k next)" },
-    DefaultBinding { name: "visual_mode", keys: &["v"], action: Action::VisualMode, desc: "visual mode (v again keeps range)" },
-    DefaultBinding { name: "select_all", keys: &["<C-a>"], action: Action::SelectAll, desc: "mark all" },
-    DefaultBinding { name: "escape", keys: &["<Esc>"], action: Action::Escape, desc: "cancel / clear marks" },
-    DefaultBinding { name: "yank", keys: &["y"], action: Action::Yank, desc: "yank (copy) marked / hovered" },
-    DefaultBinding { name: "cut", keys: &["x"], action: Action::Cut, desc: "cut marked / hovered" },
-    DefaultBinding { name: "paste", keys: &["p"], action: Action::Paste, desc: "paste here (clashes get _1)" },
-    DefaultBinding { name: "paste_overwrite", keys: &["P"], action: Action::PasteOverwrite, desc: "paste, overwrite (old one → Trash)" },
-    DefaultBinding { name: "clear_clipboard", keys: &["Y", "X"], action: Action::ClearClipboard, desc: "cancel yank / cut" },
-    DefaultBinding { name: "trash", keys: &["d"], action: Action::Trash, desc: "move to Trash" },
-    DefaultBinding { name: "delete", keys: &["D"], action: Action::Delete, desc: "delete permanently" },
-    DefaultBinding { name: "create", keys: &["a"], action: Action::Create, desc: "create (end with / for folder)" },
-    DefaultBinding { name: "undo", keys: &["u"], action: Action::Undo, desc: "undo trash, move, rename, copy, create" },
-    DefaultBinding { name: "redo", keys: &["<C-r>"], action: Action::Redo, desc: "redo" },
-    DefaultBinding { name: "extract", keys: &["E"], action: Action::Extract, desc: "extract archive(s) here" },
-    DefaultBinding { name: "rename", keys: &["r"], action: Action::Rename, desc: "rename (marked files: bulk rename)" },
-    DefaultBinding { name: "preview_down", keys: &["J"], action: Action::PreviewDown, desc: "scroll preview down" },
-    DefaultBinding { name: "preview_up", keys: &["K"], action: Action::PreviewUp, desc: "scroll preview up" },
-    DefaultBinding { name: "new_tab", keys: &["t"], action: Action::NewTab, desc: "new tab here" },
-    DefaultBinding { name: "next_tab", keys: &["gt", "]"], action: Action::NextTab, desc: "next tab (N gt: tab N)" },
-    DefaultBinding { name: "prev_tab", keys: &["gT", "["], action: Action::PrevTab, desc: "previous tab" },
-    DefaultBinding { name: "close_tab", keys: &["<C-w>"], action: Action::CloseTab, desc: "close tab" },
-    DefaultBinding { name: "search", keys: &["/"], action: Action::Search, desc: "search in folder" },
-    DefaultBinding { name: "search_next", keys: &["n"], action: Action::SearchNext, desc: "next match" },
-    DefaultBinding { name: "search_prev", keys: &["N"], action: Action::SearchPrev, desc: "previous match" },
-    DefaultBinding { name: "find", keys: &["z"], action: Action::Find, desc: "fuzzy find files below this folder" },
-    DefaultBinding { name: "jump", keys: &["Z"], action: Action::Jump, desc: "jump to a frequent / recent folder" },
-    DefaultBinding { name: "set_mark", keys: &["m"], action: Action::SetMark, desc: "bookmark this place (then a letter)" },
-    DefaultBinding { name: "go_to_mark", keys: &["'"], action: Action::GoToMark, desc: "go to bookmark (then a letter; ' = back)" },
-    DefaultBinding { name: "cancel_tasks", keys: &["<C-c>"], action: Action::CancelTasks, desc: "cancel running copies / moves" },
-    DefaultBinding { name: "command", keys: &[":"], action: Action::Command, desc: "command line" },
-    DefaultBinding { name: "toggle_hidden", keys: &["."], action: Action::ToggleHidden, desc: "show / hide hidden files" },
-    DefaultBinding { name: "reload", keys: &["R"], action: Action::Reload, desc: "reload" },
-    DefaultBinding { name: "help", keys: &["?"], action: Action::Help, desc: "this help" },
-    DefaultBinding { name: "quit", keys: &["q"], action: Action::Quit, desc: "quit" },
+    DefaultBinding {
+        name: "down",
+        keys: &["j", "<Down>"],
+        action: Action::Down,
+        desc: "move down",
+    },
+    DefaultBinding {
+        name: "up",
+        keys: &["k", "<Up>"],
+        action: Action::Up,
+        desc: "move up",
+    },
+    DefaultBinding {
+        name: "leave",
+        keys: &["h", "<Left>", "<BS>"],
+        action: Action::Leave,
+        desc: "parent folder",
+    },
+    DefaultBinding {
+        name: "enter",
+        keys: &["l", "<Right>", "<CR>"],
+        action: Action::Enter,
+        desc: "open folder / file",
+    },
+    DefaultBinding {
+        name: "top",
+        keys: &["gg", "<Home>"],
+        action: Action::Top,
+        desc: "first entry (N gg: line N)",
+    },
+    DefaultBinding {
+        name: "bottom",
+        keys: &["G", "<End>"],
+        action: Action::Bottom,
+        desc: "last entry (N G: line N)",
+    },
+    DefaultBinding {
+        name: "half_page_down",
+        keys: &["<C-d>"],
+        action: Action::HalfPageDown,
+        desc: "half page down",
+    },
+    DefaultBinding {
+        name: "half_page_up",
+        keys: &["<C-u>"],
+        action: Action::HalfPageUp,
+        desc: "half page up",
+    },
+    DefaultBinding {
+        name: "page_down",
+        keys: &["<C-f>", "<PageDown>"],
+        action: Action::PageDown,
+        desc: "page down",
+    },
+    DefaultBinding {
+        name: "page_up",
+        keys: &["<C-b>", "<PageUp>"],
+        action: Action::PageUp,
+        desc: "page up",
+    },
+    DefaultBinding {
+        name: "back",
+        keys: &["H"],
+        action: Action::Back,
+        desc: "back in history",
+    },
+    DefaultBinding {
+        name: "forward",
+        keys: &["L"],
+        action: Action::Forward,
+        desc: "forward in history",
+    },
+    DefaultBinding {
+        name: "go_home",
+        keys: &["gh"],
+        action: Action::GoHome,
+        desc: "go home",
+    },
+    DefaultBinding {
+        name: "go_downloads",
+        keys: &["gd"],
+        action: Action::GoDownloads,
+        desc: "go to Downloads",
+    },
+    DefaultBinding {
+        name: "go_desktop",
+        keys: &["gD"],
+        action: Action::GoDesktop,
+        desc: "go to Desktop",
+    },
+    DefaultBinding {
+        name: "go_root",
+        keys: &["g/"],
+        action: Action::GoRoot,
+        desc: "go to /",
+    },
+    DefaultBinding {
+        name: "toggle_mark",
+        keys: &["<Tab>"],
+        action: Action::ToggleMark,
+        desc: "mark / unmark, move down",
+    },
+    DefaultBinding {
+        name: "quick_look",
+        keys: &["<Space>"],
+        action: Action::QuickLook,
+        desc: "big preview (Space / Esc closes, j k next)",
+    },
+    DefaultBinding {
+        name: "visual_mode",
+        keys: &["v"],
+        action: Action::VisualMode,
+        desc: "visual mode (v again keeps range)",
+    },
+    DefaultBinding {
+        name: "select_all",
+        keys: &["<C-a>"],
+        action: Action::SelectAll,
+        desc: "mark all",
+    },
+    DefaultBinding {
+        name: "escape",
+        keys: &["<Esc>"],
+        action: Action::Escape,
+        desc: "cancel / clear marks",
+    },
+    DefaultBinding {
+        name: "yank",
+        keys: &["y"],
+        action: Action::Yank,
+        desc: "yank (copy) marked / hovered",
+    },
+    DefaultBinding {
+        name: "cut",
+        keys: &["x"],
+        action: Action::Cut,
+        desc: "cut marked / hovered",
+    },
+    DefaultBinding {
+        name: "paste",
+        keys: &["p"],
+        action: Action::Paste,
+        desc: "paste here (clashes get _1)",
+    },
+    DefaultBinding {
+        name: "paste_overwrite",
+        keys: &["P"],
+        action: Action::PasteOverwrite,
+        desc: "paste, overwrite (old one → Trash)",
+    },
+    DefaultBinding {
+        name: "clear_clipboard",
+        keys: &["Y", "X"],
+        action: Action::ClearClipboard,
+        desc: "cancel yank / cut",
+    },
+    DefaultBinding {
+        name: "trash",
+        keys: &["d"],
+        action: Action::Trash,
+        desc: "move to Trash",
+    },
+    DefaultBinding {
+        name: "delete",
+        keys: &["D"],
+        action: Action::Delete,
+        desc: "delete permanently",
+    },
+    DefaultBinding {
+        name: "create",
+        keys: &["a"],
+        action: Action::Create,
+        desc: "create (end with / for folder)",
+    },
+    DefaultBinding {
+        name: "undo",
+        keys: &["u"],
+        action: Action::Undo,
+        desc: "undo trash, move, rename, copy, create",
+    },
+    DefaultBinding {
+        name: "redo",
+        keys: &["<C-r>"],
+        action: Action::Redo,
+        desc: "redo",
+    },
+    DefaultBinding {
+        name: "extract",
+        keys: &["E"],
+        action: Action::Extract,
+        desc: "extract archive(s) here",
+    },
+    DefaultBinding {
+        name: "rename",
+        keys: &["r"],
+        action: Action::Rename,
+        desc: "rename (marked files: bulk rename)",
+    },
+    DefaultBinding {
+        name: "preview_down",
+        keys: &["J"],
+        action: Action::PreviewDown,
+        desc: "scroll preview down",
+    },
+    DefaultBinding {
+        name: "preview_up",
+        keys: &["K"],
+        action: Action::PreviewUp,
+        desc: "scroll preview up",
+    },
+    DefaultBinding {
+        name: "new_tab",
+        keys: &["t"],
+        action: Action::NewTab,
+        desc: "new tab here",
+    },
+    DefaultBinding {
+        name: "next_tab",
+        keys: &["gt", "]"],
+        action: Action::NextTab,
+        desc: "next tab (N gt: tab N)",
+    },
+    DefaultBinding {
+        name: "prev_tab",
+        keys: &["gT", "["],
+        action: Action::PrevTab,
+        desc: "previous tab",
+    },
+    DefaultBinding {
+        name: "close_tab",
+        keys: &["<C-w>"],
+        action: Action::CloseTab,
+        desc: "close tab",
+    },
+    DefaultBinding {
+        name: "search",
+        keys: &["/"],
+        action: Action::Search,
+        desc: "search in folder",
+    },
+    DefaultBinding {
+        name: "search_next",
+        keys: &["n"],
+        action: Action::SearchNext,
+        desc: "next match",
+    },
+    DefaultBinding {
+        name: "search_prev",
+        keys: &["N"],
+        action: Action::SearchPrev,
+        desc: "previous match",
+    },
+    DefaultBinding {
+        name: "find",
+        keys: &["z"],
+        action: Action::Find,
+        desc: "fuzzy find files below this folder",
+    },
+    DefaultBinding {
+        name: "jump",
+        keys: &["Z"],
+        action: Action::Jump,
+        desc: "jump to a frequent / recent folder",
+    },
+    DefaultBinding {
+        name: "set_mark",
+        keys: &["m"],
+        action: Action::SetMark,
+        desc: "bookmark this place (then a letter)",
+    },
+    DefaultBinding {
+        name: "go_to_mark",
+        keys: &["'"],
+        action: Action::GoToMark,
+        desc: "go to bookmark (then a letter; ' = back)",
+    },
+    DefaultBinding {
+        name: "cancel_tasks",
+        keys: &["<C-c>"],
+        action: Action::CancelTasks,
+        desc: "cancel running copies / moves",
+    },
+    DefaultBinding {
+        name: "command",
+        keys: &[":"],
+        action: Action::Command,
+        desc: "command line",
+    },
+    DefaultBinding {
+        name: "toggle_hidden",
+        keys: &["."],
+        action: Action::ToggleHidden,
+        desc: "show / hide hidden files",
+    },
+    DefaultBinding {
+        name: "reload",
+        keys: &["R"],
+        action: Action::Reload,
+        desc: "reload",
+    },
+    DefaultBinding {
+        name: "help",
+        keys: &["?"],
+        action: Action::Help,
+        desc: "this help",
+    },
+    DefaultBinding {
+        name: "quit",
+        keys: &["q"],
+        action: Action::Quit,
+        desc: "quit",
+    },
 ];
 
 /// One action and the key sequences that trigger it.
@@ -240,7 +506,11 @@ impl Keymap {
             .map(|(i, r)| normalize_all(&format!("run #{}", i + 1), &r.keys, &mut warnings))
             .collect();
 
-        let taken: HashSet<&String> = overrides.values().flatten().chain(run_keys.iter().flatten()).collect();
+        let taken: HashSet<&String> = overrides
+            .values()
+            .flatten()
+            .chain(run_keys.iter().flatten())
+            .collect();
         let mut bindings = Vec::new();
         for d in DEFAULTS {
             let keys = match overrides.get(d.name) {
@@ -258,10 +528,16 @@ impl Keymap {
         for (i, (r, keys)) in runs.iter().zip(run_keys).enumerate() {
             let desc = r.desc.clone().unwrap_or_else(|| r.cmd.clone());
             bindings.push(Binding::new(keys, Action::Run(i), desc.clone()));
-            commands.push(RunCommand { cmd: r.cmd.clone(), desc });
+            commands.push(RunCommand {
+                cmd: r.cmd.clone(),
+                desc,
+            });
         }
 
-        let keymap = Keymap { bindings, runs: commands };
+        let keymap = Keymap {
+            bindings,
+            runs: commands,
+        };
         warnings.extend(keymap.conflicts());
         (keymap, warnings)
     }
@@ -272,13 +548,20 @@ impl Keymap {
         let all: Vec<(&Vec<String>, &str, &str)> = self
             .bindings
             .iter()
-            .flat_map(|b| b.seqs.iter().zip(&b.keys).map(move |(s, k)| (s, k.as_str(), b.desc.as_str())))
+            .flat_map(|b| {
+                b.seqs
+                    .iter()
+                    .zip(&b.keys)
+                    .map(move |(s, k)| (s, k.as_str(), b.desc.as_str()))
+            })
             .collect();
         let mut out = Vec::new();
         for (i, (a, ka, da)) in all.iter().enumerate() {
             for (b, kb, db) in &all[i + 1..] {
                 if a == b {
-                    out.push(format!("{ka} is bound to both \"{da}\" and \"{db}\"; the first wins"));
+                    out.push(format!(
+                        "{ka} is bound to both \"{da}\" and \"{db}\"; the first wins"
+                    ));
                 } else if b.starts_with(a) {
                     out.push(format!("{ka} (\"{da}\") makes {kb} (\"{db}\") unreachable"));
                 } else if a.starts_with(b) {
@@ -293,7 +576,12 @@ impl Keymap {
 impl Binding {
     fn new(keys: Vec<String>, action: Action, desc: String) -> Self {
         let seqs = keys.iter().map(|k| parse_seq(k)).collect();
-        Self { keys, seqs, action, desc }
+        Self {
+            keys,
+            seqs,
+            action,
+            desc,
+        }
     }
 }
 
@@ -341,7 +629,9 @@ pub fn normalize_keys(s: &str) -> Result<String, String> {
     }
     let mut out = String::new();
     for tok in parse_seq(s) {
-        out.push_str(&normalize_token(&tok).ok_or_else(|| format!("unknown key {tok:?} in {s:?}"))?);
+        out.push_str(
+            &normalize_token(&tok).ok_or_else(|| format!("unknown key {tok:?} in {s:?}"))?,
+        );
     }
     Ok(out)
 }
@@ -379,7 +669,9 @@ fn normalize_token(tok: &str) -> Option<String> {
                 _ => return None,
             };
             let mut chars = key.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
             return c.is_ascii_alphabetic().then(|| format!("<{prefix}-{c}>"));
         }
     };
@@ -403,7 +695,11 @@ pub struct KeyParser {
 
 impl KeyParser {
     pub fn new(keymap: Keymap) -> Self {
-        Self { keymap, pending: Vec::new(), count: None }
+        Self {
+            keymap,
+            pending: Vec::new(),
+            count: None,
+        }
     }
 
     pub fn keymap(&self) -> &Keymap {
@@ -537,7 +833,10 @@ mod tests {
         let (_, warnings) = Keymap::from_config(&HashMap::new(), &[]);
         assert!(warnings.is_empty(), "{warnings:?}");
         let mut names = HashSet::new();
-        assert!(DEFAULTS.iter().all(|d| names.insert(d.name)), "duplicate action name");
+        assert!(
+            DEFAULTS.iter().all(|d| names.insert(d.name)),
+            "duplicate action name"
+        );
     }
 
     #[test]
@@ -546,7 +845,11 @@ mod tests {
             ("down".to_string(), keys(&["n"])), // steal `n` from search_next
             ("bogus".to_string(), keys(&["z"])),
         ]);
-        let runs = [RunConfig { keys: keys(&["<c-o>"]), cmd: "open \"$@\"".into(), desc: None }];
+        let runs = [RunConfig {
+            keys: keys(&["<c-o>"]),
+            cmd: "open \"$@\"".into(),
+            desc: None,
+        }];
         let (km, warnings) = Keymap::from_config(&user, &runs);
         assert_eq!(warnings, ["keymap: unknown action \"bogus\""]);
 
@@ -561,6 +864,9 @@ mod tests {
     fn warns_about_unreachable_sequences() {
         let user = HashMap::from([("quit".to_string(), keys(&["g"]))]);
         let (_, warnings) = Keymap::from_config(&user, &[]);
-        assert!(warnings.iter().any(|w| w.contains("makes gg")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("makes gg")),
+            "{warnings:?}"
+        );
     }
 }

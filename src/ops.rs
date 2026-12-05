@@ -24,7 +24,10 @@ impl Progress {
 
     /// (bytes done, bytes total).
     pub fn bytes(&self) -> (u64, u64) {
-        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+        (
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
     }
 
     pub fn cancel(&self) {
@@ -36,7 +39,11 @@ impl Progress {
     }
 
     fn check(&self) -> io::Result<()> {
-        if self.is_cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")) } else { Ok(()) }
+        if self.is_cancelled() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -46,7 +53,9 @@ const CHUNKED_COPY_MIN: u64 = 8 << 20;
 
 /// Total size of the files in a tree (symlinks count as 0).
 pub fn tree_size(p: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(p) else { return 0 };
+    let Ok(meta) = fs::symlink_metadata(p) else {
+        return 0;
+    };
     if meta.is_dir() {
         fs::read_dir(p).map_or(0, |rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
     } else if meta.is_file() {
@@ -174,12 +183,18 @@ fn move_path(src: &Path, dst: &Path, size: u64, progress: &Progress) -> io::Resu
 pub enum Step {
     /// `path` was moved to the Trash, where it is now `trashed` (unknown on
     /// systems that don't say where, which makes the step not undoable).
-    Trash { path: PathBuf, trashed: Option<PathBuf> },
+    Trash {
+        path: PathBuf,
+        trashed: Option<PathBuf>,
+    },
     /// Moved or renamed.
     Move { from: PathBuf, to: PathBuf },
     /// A new file or folder (copy, create, extract). Undoing it moves it to
     /// the Trash, at `trashed`.
-    Create { path: PathBuf, trashed: Option<PathBuf> },
+    Create {
+        path: PathBuf,
+        trashed: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -194,13 +209,22 @@ pub struct Report {
 }
 
 fn display_name(p: &Path) -> String {
-    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+    p.file_name()
+        .unwrap_or(p.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Copy or move `srcs` into `dest_dir`. Name clashes get a `_1` suffix,
 /// unless `overwrite` is set, in which case the existing item goes to the
 /// trash first.
-pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, progress: &Progress) -> Report {
+pub fn paste(
+    srcs: &[PathBuf],
+    dest_dir: &Path,
+    cut: bool,
+    overwrite: bool,
+    progress: &Progress,
+) -> Report {
     let mut report = Report::default();
     let sizes: Vec<u64> = srcs.iter().map(|s| tree_size(s)).collect();
     progress.total.store(sizes.iter().sum(), Ordering::Relaxed);
@@ -210,11 +234,15 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, prog
             break;
         }
         let Some(name) = src.file_name() else {
-            report.errors.push(format!("cannot paste {}", src.display()));
+            report
+                .errors
+                .push(format!("cannot paste {}", src.display()));
             continue;
         };
         if dest_dir.starts_with(src) {
-            report.errors.push(format!("cannot paste {} into itself", display_name(src)));
+            report
+                .errors
+                .push(format!("cannot paste {} into itself", display_name(src)));
             continue;
         }
         if cut && src.parent() == Some(dest_dir) {
@@ -228,7 +256,10 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, prog
             }
             if exists(&dst) {
                 match trash_one(&dst) {
-                    Ok(trashed) => report.steps.push(Step::Trash { path: dst.clone(), trashed }),
+                    Ok(trashed) => report.steps.push(Step::Trash {
+                        path: dst.clone(),
+                        trashed,
+                    }),
                     Err(e) => {
                         report.errors.push(format!("{}: {e}", display_name(&dst)));
                         continue;
@@ -251,9 +282,15 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, prog
         match result {
             Ok(()) => {
                 report.steps.push(if cut {
-                    Step::Move { from: src.clone(), to: dst.clone() }
+                    Step::Move {
+                        from: src.clone(),
+                        to: dst.clone(),
+                    }
                 } else {
-                    Step::Create { path: dst.clone(), trashed: None }
+                    Step::Create {
+                        path: dst.clone(),
+                        trashed: None,
+                    }
                 });
                 report.done.push(dst);
             }
@@ -275,7 +312,10 @@ pub fn trash(paths: &[PathBuf]) -> (Vec<Step>, Vec<String>) {
     let mut errors = Vec::new();
     for p in paths {
         match trash_one(p) {
-            Ok(trashed) => steps.push(Step::Trash { path: p.clone(), trashed }),
+            Ok(trashed) => steps.push(Step::Trash {
+                path: p.clone(),
+                trashed,
+            }),
             Err(e) => errors.push(format!("{}: {e}", display_name(p))),
         }
     }
@@ -288,28 +328,40 @@ pub fn trash_one(path: &Path) -> Result<Option<PathBuf>, String> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     let Some(s) = path.to_str() else {
         // Not valid UTF-8: NSString can't hold it, use the trash crate.
-        return trash::delete(path).map(|()| None).map_err(|e| e.to_string());
+        return trash::delete(path)
+            .map(|()| None)
+            .map_err(|e| e.to_string());
     };
     let url = NSURL::fileURLWithPath(&NSString::from_str(s));
     let mut resulting = None;
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
         .map_err(|e| e.localizedDescription().to_string())?;
-    Ok(resulting.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())))
+    Ok(resulting
+        .and_then(|u| u.path())
+        .map(|p| PathBuf::from(p.to_string())))
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn trash_one(path: &Path) -> Result<Option<PathBuf>, String> {
-    trash::delete(path).map(|()| None).map_err(|e| e.to_string())
+    trash::delete(path)
+        .map(|()| None)
+        .map_err(|e| e.to_string())
 }
 
 /// Put an item back from the Trash (or anywhere) at `to`, which must be free.
 pub fn restore(from: &Path, to: &Path) -> io::Result<()> {
     if exists(to) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", display_name(to))));
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", display_name(to)),
+        ));
     }
     if !exists(from) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "no longer in the Trash"));
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no longer in the Trash",
+        ));
     }
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
@@ -336,16 +388,25 @@ pub fn move_all(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<S
         let case_only = src.parent() == dst.parent()
             && display_name(src).to_lowercase() == display_name(dst).to_lowercase();
         let result = if exists(dst) && !case_only {
-            Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", display_name(dst))))
+            Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} already exists", display_name(dst)),
+            ))
         } else {
-            dst.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| move_path(&tmp, dst, 0, &Progress::default()))
+            dst.parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| move_path(&tmp, dst, 0, &Progress::default()))
         };
         match result {
             Ok(()) => moved.push((src.clone(), dst.clone())),
             Err(e) => {
                 errors.push(format!("{}: {e}", display_name(src)));
                 if fs::rename(&tmp, src).is_err() {
-                    errors.push(format!("{} was left as {}", display_name(src), tmp.display()));
+                    errors.push(format!(
+                        "{} was left as {}",
+                        display_name(src),
+                        tmp.display()
+                    ));
                 }
             }
         }
@@ -357,7 +418,11 @@ pub fn move_all(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<S
 pub fn delete(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
-        .filter_map(|p| remove_path(p).err().map(|e| format!("{}: {e}", display_name(p))))
+        .filter_map(|p| {
+            remove_path(p)
+                .err()
+                .map(|e| format!("{}: {e}", display_name(p)))
+        })
         .collect()
 }
 
@@ -379,7 +444,10 @@ pub fn create(dir: &Path, name: &str) -> io::Result<(PathBuf, PathBuf)> {
     }
     let path = dir.join(name.trim_end_matches('/'));
     if exists(&path) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "already exists",
+        ));
     }
     let rel = Path::new(name.trim_end_matches('/'));
     let mut new_root = dir.to_path_buf();
@@ -416,7 +484,10 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     // a clash with itself; allow that.
     let case_only = display_name(path).to_lowercase() == new_name.to_lowercase();
     if exists(&dst) && !case_only {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{new_name} already exists")));
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{new_name} already exists"),
+        ));
     }
     fs::rename(path, &dst)?;
     Ok(dst)
@@ -435,14 +506,22 @@ pub fn display_rel(p: &Path, base: &Path) -> String {
 
 /// Turn the edited list (one line per path in `old`, same order) into
 /// (from, to) pairs, checking everything before anything is touched.
-pub fn plan_bulk_rename(old: &[PathBuf], text: &str, base: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+pub fn plan_bulk_rename(
+    old: &[PathBuf],
+    text: &str,
+    base: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let mut lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
     // Editors often leave a trailing empty line.
     while lines.len() > old.len() && lines.last() == Some(&"") {
         lines.pop();
     }
     if lines.len() != old.len() {
-        return Err(format!("expected {} lines, got {} — don't add or remove lines", old.len(), lines.len()));
+        return Err(format!(
+            "expected {} lines, got {} — don't add or remove lines",
+            old.len(),
+            lines.len()
+        ));
     }
 
     let mut plan = Vec::new();
@@ -457,7 +536,11 @@ pub fn plan_bulk_rename(old: &[PathBuf], text: &str, base: &Path) -> Result<Vec<
         if p.components().any(|c| c == Component::ParentDir) {
             return Err(format!("line {n}: '..' is not allowed"));
         }
-        let dst = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
+        let dst = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            base.join(p)
+        };
         if !seen.insert(dst.clone()) {
             return Err(format!("line {n}: {line} is used twice"));
         }
@@ -503,12 +586,19 @@ pub fn execute_bulk_rename(plan: &[(PathBuf, PathBuf)]) -> Report {
         match fs::rename(&tmp, dst) {
             Ok(()) => {
                 report.done.push(dst.clone());
-                report.steps.push(Step::Move { from: src.clone(), to: dst.clone() });
+                report.steps.push(Step::Move {
+                    from: src.clone(),
+                    to: dst.clone(),
+                });
             }
             Err(e) => {
                 report.errors.push(format!("{}: {e}", display_name(src)));
                 if fs::rename(&tmp, src).is_err() {
-                    report.errors.push(format!("{} was left as {}", display_name(src), tmp.display()));
+                    report.errors.push(format!(
+                        "{} was left as {}",
+                        display_name(src),
+                        tmp.display()
+                    ));
                 }
             }
         }
@@ -528,7 +618,8 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let p = std::env::temp_dir().join(format!("fm-test-{tag}-{}-{nanos}", std::process::id()));
+            let p =
+                std::env::temp_dir().join(format!("fm-test-{tag}-{}-{nanos}", std::process::id()));
             fs::create_dir_all(&p).unwrap();
             TempDir(p)
         }
@@ -561,7 +652,10 @@ mod tests {
 
         let r = paste(&[src.clone()], &dest, false, false, &Progress::default());
         assert!(r.errors.is_empty(), "{:?}", r.errors);
-        assert_eq!(fs::read_to_string(dest.join("src/sub/f.txt")).unwrap(), "hello");
+        assert_eq!(
+            fs::read_to_string(dest.join("src/sub/f.txt")).unwrap(),
+            "hello"
+        );
 
         // Copying again auto-renames.
         let r = paste(&[src.clone()], &dest, false, false, &Progress::default());
@@ -623,7 +717,13 @@ mod tests {
         let t = TempDir::new("self");
         let dir = t.0.join("d");
         fs::create_dir_all(dir.join("inner")).unwrap();
-        let r = paste(&[dir.clone()], &dir.join("inner"), false, false, &Progress::default());
+        let r = paste(
+            &[dir.clone()],
+            &dir.join("inner"),
+            false,
+            false,
+            &Progress::default(),
+        );
         assert!(r.done.is_empty());
         assert_eq!(r.errors.len(), 1);
     }
@@ -631,14 +731,23 @@ mod tests {
     #[test]
     fn create_and_rename() {
         let t = TempDir::new("create");
-        assert_eq!(create(&t.0, "new.txt").unwrap(), (t.0.join("new.txt"), t.0.join("new.txt")));
+        assert_eq!(
+            create(&t.0, "new.txt").unwrap(),
+            (t.0.join("new.txt"), t.0.join("new.txt"))
+        );
         assert!(t.0.join("new.txt").is_file());
         assert_eq!(create(&t.0, "folder/").unwrap().0, t.0.join("folder"));
         assert!(t.0.join("folder").is_dir());
-        assert_eq!(create(&t.0, "a/b/c.txt").unwrap(), (t.0.join("a"), t.0.join("a")));
+        assert_eq!(
+            create(&t.0, "a/b/c.txt").unwrap(),
+            (t.0.join("a"), t.0.join("a"))
+        );
         assert!(t.0.join("a/b/c.txt").is_file());
         // "a" already existed, so undo must only remove the new "d".
-        assert_eq!(create(&t.0, "a/d/e.txt").unwrap(), (t.0.join("a"), t.0.join("a/d")));
+        assert_eq!(
+            create(&t.0, "a/d/e.txt").unwrap(),
+            (t.0.join("a"), t.0.join("a/d"))
+        );
         assert!(create(&t.0, "new.txt").is_err());
         assert!(create(&t.0, "../escape").is_err());
 

@@ -26,7 +26,10 @@ pub fn valid_key(c: char) -> bool {
 
 impl Bookmarks {
     pub fn in_memory() -> Self {
-        Bookmarks { marks: BTreeMap::new(), file: None }
+        Bookmarks {
+            marks: BTreeMap::new(),
+            file: None,
+        }
     }
 
     /// Load the bookmarks file. Tests never touch the real file.
@@ -37,7 +40,10 @@ impl Bookmarks {
         let Some(file) = crate::jump::data_dir().map(|d| d.join("bookmarks.tsv")) else {
             return Self::in_memory();
         };
-        let mut b = Bookmarks { marks: BTreeMap::new(), file: Some(file.clone()) };
+        let mut b = Bookmarks {
+            marks: BTreeMap::new(),
+            file: Some(file.clone()),
+        };
         if let Ok(text) = std::fs::read_to_string(&file) {
             b.parse(&text);
         }
@@ -47,19 +53,35 @@ impl Bookmarks {
     fn parse(&mut self, text: &str) {
         for line in text.lines() {
             let mut parts = line.split('\t');
-            let (Some(key), Some(dir)) = (parts.next(), parts.next()) else { continue };
+            let (Some(key), Some(dir)) = (parts.next(), parts.next()) else {
+                continue;
+            };
             let mut chars = key.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else { continue };
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                continue;
+            };
             let hovered = parts.next().filter(|h| !h.is_empty()).map(PathBuf::from);
-            self.marks.insert(c, Bookmark { dir: PathBuf::from(dir), hovered });
+            self.marks.insert(
+                c,
+                Bookmark {
+                    dir: PathBuf::from(dir),
+                    hovered,
+                },
+            );
         }
     }
 
     fn save(&self) -> Result<(), String> {
-        let Some(file) = &self.file else { return Ok(()) };
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
         let mut out = String::new();
         for (c, b) in &self.marks {
-            let ok = |p: &PathBuf| p.to_str().filter(|s| !s.contains(['\t', '\n'])).map(str::to_owned);
+            let ok = |p: &PathBuf| {
+                p.to_str()
+                    .filter(|s| !s.contains(['\t', '\n']))
+                    .map(str::to_owned)
+            };
             let Some(dir) = ok(&b.dir) else { continue };
             let hovered = b.hovered.as_ref().and_then(ok).unwrap_or_default();
             out.push_str(&format!("{c}\t{dir}\t{hovered}\n"));
@@ -68,7 +90,9 @@ impl Bookmarks {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, file)).map_err(|e| e.to_string())
+        std::fs::write(&tmp, out)
+            .and_then(|_| std::fs::rename(&tmp, file))
+            .map_err(|e| e.to_string())
     }
 
     pub fn set(&mut self, key: char, mark: Bookmark) -> Result<(), String> {
@@ -105,7 +129,10 @@ mod tests {
     #[test]
     fn set_get_remove_and_parse() {
         let mut b = Bookmarks::in_memory();
-        let m = Bookmark { dir: "/tmp".into(), hovered: Some("/tmp/x".into()) };
+        let m = Bookmark {
+            dir: "/tmp".into(),
+            hovered: Some("/tmp/x".into()),
+        };
         b.set('a', m.clone()).unwrap();
         assert_eq!(b.get('a'), Some(&m));
         assert_eq!(b.remove('a'), Ok(true));
@@ -115,7 +142,10 @@ mod tests {
         let keys: Vec<char> = b.iter().map(|(c, _)| c).collect();
         assert_eq!(keys, ['h', 'w']);
         assert_eq!(b.get('h').unwrap().hovered, None);
-        assert_eq!(b.get('w').unwrap().hovered, Some(PathBuf::from("/work/src")));
+        assert_eq!(
+            b.get('w').unwrap().hovered,
+            Some(PathBuf::from("/work/src"))
+        );
         assert!(valid_key('a') && valid_key('7') && !valid_key('\'') && !valid_key(' '));
     }
 }

@@ -41,7 +41,12 @@ pub struct Finder {
 }
 
 impl Finder {
-    fn new(title: String, items: Vec<Item>, rx: Option<Receiver<Item>>, cancel: Arc<AtomicBool>) -> Self {
+    fn new(
+        title: String,
+        items: Vec<Item>,
+        rx: Option<Receiver<Item>>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
         let mut f = Finder {
             title,
             items: Vec::new(),
@@ -72,12 +77,15 @@ impl Finder {
                 .filter_entry(|e| e.file_name() != ".git")
                 .build_parallel()
                 .run(|| {
-                    let (tx, stop, count, root) = (tx.clone(), stop.clone(), count.clone(), root.clone());
+                    let (tx, stop, count, root) =
+                        (tx.clone(), stop.clone(), count.clone(), root.clone());
                     Box::new(move |entry| {
                         if stop.load(Ordering::Relaxed) {
                             return WalkState::Quit;
                         }
-                        let Ok(entry) = entry else { return WalkState::Continue };
+                        let Ok(entry) = entry else {
+                            return WalkState::Continue;
+                        };
                         if entry.depth() == 0 {
                             return WalkState::Continue; // the root itself
                         }
@@ -90,8 +98,16 @@ impl Finder {
                         if is_dir {
                             text.push('/');
                         }
-                        let item = Item { text, path: entry.into_path(), is_dir };
-                        if tx.send(item).is_err() { WalkState::Quit } else { WalkState::Continue }
+                        let item = Item {
+                            text,
+                            path: entry.into_path(),
+                            is_dir,
+                        };
+                        if tx.send(item).is_err() {
+                            WalkState::Quit
+                        } else {
+                            WalkState::Continue
+                        }
                     })
                 });
             // All senders drop here, which tells the picker the walk is done.
@@ -156,7 +172,8 @@ impl Finder {
         if self.query.is_empty() {
             return Some(0);
         }
-        self.pattern.score(Utf32Str::new(&self.items[i].text, buf), &mut self.matcher)
+        self.pattern
+            .score(Utf32Str::new(&self.items[i].text, buf), &mut self.matcher)
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -174,7 +191,10 @@ impl Finder {
             (0..self.items.len()).collect()
         };
         let mut buf = Vec::new();
-        self.matches = candidates.into_iter().filter_map(|i| self.score(i, &mut buf).map(|s| (s, i))).collect();
+        self.matches = candidates
+            .into_iter()
+            .filter_map(|i| self.score(i, &mut buf).map(|s| (s, i)))
+            .collect();
         self.needs_sort = true;
         self.selected = 0;
         self.top = 0;
@@ -184,7 +204,8 @@ impl Finder {
     /// frecency order for `Z`).
     pub fn matches(&mut self) -> &[(u32, usize)] {
         if self.needs_sort {
-            self.matches.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            self.matches
+                .sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             self.needs_sort = false;
         }
         &self.matches
@@ -199,7 +220,11 @@ impl Finder {
         let mut idx = Vec::new();
         if !self.query.is_empty() {
             let mut buf = Vec::new();
-            self.pattern.indices(Utf32Str::new(&self.items[i].text, &mut buf), &mut self.matcher, &mut idx);
+            self.pattern.indices(
+                Utf32Str::new(&self.items[i].text, &mut buf),
+                &mut self.matcher,
+                &mut idx,
+            );
             idx.sort_unstable();
             idx.dedup();
         }
@@ -250,14 +275,20 @@ mod tests {
     fn fuzzy_matching_ranks_and_narrows() {
         let items = ["src/main.rs", "src/gui.rs", "docs/manual.md", "Cargo.toml"]
             .iter()
-            .map(|t| Item { text: t.to_string(), path: PathBuf::from(t), is_dir: false })
+            .map(|t| Item {
+                text: t.to_string(),
+                path: PathBuf::from(t),
+                is_dir: false,
+            })
             .collect();
         let mut f = Finder::list("t".into(), items);
         assert_eq!(texts(&mut f).len(), 4); // empty query: everything, original order
 
         f.set_query("mn");
         let got = texts(&mut f);
-        assert!(got.contains(&"src/main.rs".to_string()) && got.contains(&"docs/manual.md".to_string()));
+        assert!(
+            got.contains(&"src/main.rs".to_string()) && got.contains(&"docs/manual.md".to_string())
+        );
         assert!(!got.contains(&"Cargo.toml".to_string()));
 
         f.set_query("mnrs"); // narrowing

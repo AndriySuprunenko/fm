@@ -12,8 +12,8 @@ use crate::bookmarks::{self, Bookmark, Bookmarks};
 use crate::fs::{self, Entry};
 use crate::jump::JumpDb;
 use crate::ops;
-use crate::undo::{self, Direction, Op};
 use crate::preview::{Preview, Previewer};
+use crate::undo::{self, Direction, Op};
 
 /// Facts about the hovered entry, shown above the preview.
 pub struct FileInfo {
@@ -224,11 +224,21 @@ impl App {
         if self.large_requested == self.preview_id {
             return;
         }
-        let Preview::Image { width, height, original, .. } = &*self.preview else { return };
+        let Preview::Image {
+            width,
+            height,
+            original,
+            ..
+        } = &*self.preview
+        else {
+            return;
+        };
         if original.0 <= *width && original.1 <= *height {
             return; // already full size
         }
-        let Some(path) = self.hovered().map(|e| e.path.clone()) else { return };
+        let Some(path) = self.hovered().map(|e| e.path.clone()) else {
+            return;
+        };
         self.large_requested = self.preview_id;
         self.previewer.request_large(self.preview_id, path);
     }
@@ -269,7 +279,8 @@ impl App {
                 if self.preview_cache.len() >= PREVIEW_CACHE_SIZE {
                     self.preview_cache.clear();
                 }
-                self.preview_cache.insert(path.clone(), (file_stamp(&path), preview.clone()));
+                self.preview_cache
+                    .insert(path.clone(), (file_stamp(&path), preview.clone()));
             }
             if id == self.preview_id {
                 self.preview = preview;
@@ -369,7 +380,10 @@ impl App {
             self.error = Some(format!("bookmark names are letters or digits, not {key:?}"));
             return;
         }
-        let mark = Bookmark { dir: self.cwd.clone(), hovered: self.hovered().map(|e| e.path.clone()) };
+        let mark = Bookmark {
+            dir: self.cwd.clone(),
+            hovered: self.hovered().map(|e| e.path.clone()),
+        };
         match self.bookmarks.set(key, mark) {
             Ok(()) => self.message = Some(format!("Bookmark '{key} set")),
             Err(e) => self.error = Some(format!("cannot save bookmarks: {e}")),
@@ -383,7 +397,10 @@ impl App {
             return;
         };
         if !mark.dir.is_dir() {
-            self.error = Some(format!("bookmark '{key}: {} no longer exists", mark.dir.display()));
+            self.error = Some(format!(
+                "bookmark '{key}: {} no longer exists",
+                mark.dir.display()
+            ));
             return;
         }
         self.cd(mark.dir);
@@ -405,7 +422,10 @@ impl App {
                 }
             }
         }
-        self.message = Some(format!("Deleted {removed} bookmark{}", if removed == 1 { "" } else { "s" }));
+        self.message = Some(format!(
+            "Deleted {removed} bookmark{}",
+            if removed == 1 { "" } else { "s" }
+        ));
     }
 
     /// `l` / Enter / double-click: open the hovered entry.
@@ -449,7 +469,8 @@ impl App {
     }
 
     pub fn mark_all(&mut self) {
-        self.marks.extend(self.entries.iter().map(|e| e.path.clone()));
+        self.marks
+            .extend(self.entries.iter().map(|e| e.path.clone()));
     }
 
     pub fn clear_marks(&mut self) {
@@ -467,13 +488,27 @@ impl App {
             return None;
         }
         let case_sensitive = query.chars().any(char::is_uppercase);
-        let q = if case_sensitive { query.to_string() } else { query.to_lowercase() };
+        let q = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
         let start = start % len;
         (0..len)
-            .map(|k| if forward { (start + k) % len } else { (start + len - k) % len })
+            .map(|k| {
+                if forward {
+                    (start + k) % len
+                } else {
+                    (start + len - k) % len
+                }
+            })
             .find(|&i| {
                 let name = &self.entries[i].name;
-                if case_sensitive { name.contains(&q) } else { name.to_lowercase().contains(&q) }
+                if case_sensitive {
+                    name.contains(&q)
+                } else {
+                    name.to_lowercase().contains(&q)
+                }
             })
     }
 
@@ -492,8 +527,13 @@ impl App {
     pub fn tab_titles(&self) -> Vec<String> {
         (0..self.tabs.len())
             .map(|i| {
-                let cwd = if i == self.active_tab { &self.cwd } else { &self.tabs[i].cwd };
-                cwd.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
+                let cwd = if i == self.active_tab {
+                    &self.cwd
+                } else {
+                    &self.tabs[i].cwd
+                };
+                cwd.file_name()
+                    .map_or("/".into(), |n| n.to_string_lossy().into_owned())
             })
             .collect()
     }
@@ -526,7 +566,10 @@ impl App {
         self.tabs[self.active_tab] = self.save_tab();
         self.active_tab += 1;
         self.tabs.insert(self.active_tab, TabSlot::default());
-        self.load_tab(TabSlot { cwd: dir, ..Default::default() });
+        self.load_tab(TabSlot {
+            cwd: dir,
+            ..Default::default()
+        });
     }
 
     pub fn switch_tab(&mut self, i: usize) {
@@ -556,7 +599,9 @@ impl App {
     /// What an operation acts on: the marked files, or else the hovered one.
     pub fn targets(&self) -> Vec<PathBuf> {
         if self.marks.is_empty() {
-            self.hovered().map(|e| vec![e.path.clone()]).unwrap_or_default()
+            self.hovered()
+                .map(|e| vec![e.path.clone()])
+                .unwrap_or_default()
         } else {
             let mut v: Vec<_> = self.marks.iter().cloned().collect();
             v.sort();
@@ -587,19 +632,30 @@ impl App {
         }
         let dest = self.cwd.clone();
         let n = cb.paths.len();
-        let label = format!("{} {}", if cb.cut { "Moving" } else { "Copying" }, plural(n));
+        let label = format!(
+            "{} {}",
+            if cb.cut { "Moving" } else { "Copying" },
+            plural(n)
+        );
         let progress = Arc::new(ops::Progress::default());
         let shared = progress.clone();
         self.spawn_task(label, Some(progress), move || {
             let r = ops::paste(&cb.paths, &dest, cb.cut, overwrite, &shared);
             let verb = if cb.cut { "Moved" } else { "Copied" };
-            let stopped = if r.cancelled { " before you cancelled" } else { "" };
+            let stopped = if r.cancelled {
+                " before you cancelled"
+            } else {
+                ""
+            };
             let what = if cb.cut { "move" } else { "copy" };
             TaskDone {
                 summary: format!("{verb} {}{stopped}", plural(r.done.len())),
                 select: r.done.first().cloned(),
                 errors: r.errors,
-                record: Some(Record::New(Op { label: format!("{what} {}", plural(r.done.len())), steps: r.steps })),
+                record: Some(Record::New(Op {
+                    label: format!("{what} {}", plural(r.done.len())),
+                    steps: r.steps,
+                })),
             }
         });
     }
@@ -610,14 +666,27 @@ impl App {
         self.spawn(label, move || {
             let (steps, errors) = ops::trash(&paths);
             let n = steps.len();
-            let undoable: Vec<_> =
-                steps.into_iter().filter(|s| matches!(s, ops::Step::Trash { trashed: Some(_), .. })).collect();
+            let undoable: Vec<_> = steps
+                .into_iter()
+                .filter(|s| {
+                    matches!(
+                        s,
+                        ops::Step::Trash {
+                            trashed: Some(_),
+                            ..
+                        }
+                    )
+                })
+                .collect();
             let label = format!("trash {}", plural(undoable.len()));
             TaskDone {
                 summary: format!("Moved {} to Trash", plural(n)),
                 errors,
                 select: None,
-                record: Some(Record::New(Op { label, steps: undoable })),
+                record: Some(Record::New(Op {
+                    label,
+                    steps: undoable,
+                })),
             }
         });
     }
@@ -641,7 +710,13 @@ impl App {
         match ops::create(&self.cwd, name) {
             Ok((path, new_root)) => {
                 let label = format!("create {}", name.trim());
-                self.history.record(Op { label, steps: vec![ops::Step::Create { path: new_root, trashed: None }] });
+                self.history.record(Op {
+                    label,
+                    steps: vec![ops::Step::Create {
+                        path: new_root,
+                        trashed: None,
+                    }],
+                });
                 self.reload();
                 self.select_path(&path);
                 self.message = Some(format!("Created {}", name.trim()));
@@ -652,12 +727,20 @@ impl App {
 
     /// `r`: rename the hovered entry.
     pub fn rename(&mut self, new_name: &str) {
-        let Some(old) = self.hovered().map(|e| e.path.clone()) else { return };
+        let Some(old) = self.hovered().map(|e| e.path.clone()) else {
+            return;
+        };
         match ops::rename(&old, new_name) {
             Ok(path) => {
                 if path != old {
                     let label = format!("rename {} → {}", file_name(&old), file_name(&path));
-                    self.history.record(Op { label, steps: vec![ops::Step::Move { from: old.clone(), to: path.clone() }] });
+                    self.history.record(Op {
+                        label,
+                        steps: vec![ops::Step::Move {
+                            from: old.clone(),
+                            to: path.clone(),
+                        }],
+                    });
                 }
                 if self.marks.remove(&old) {
                     self.marks.insert(path.clone());
@@ -677,7 +760,10 @@ impl App {
             Ok(plan) => {
                 let report = ops::execute_bulk_rename(&plan);
                 let label = format!("rename {}", plural(report.done.len()));
-                self.history.record(Op { label, steps: report.steps.clone() });
+                self.history.record(Op {
+                    label,
+                    steps: report.steps.clone(),
+                });
                 self.clear_marks();
                 self.reload();
                 if let Some(first) = report.done.first() {
@@ -698,41 +784,60 @@ impl App {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let file = std::env::temp_dir().join(format!("fm-bulk-rename-{}-{nanos}.txt", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("fm-bulk-rename-{}-{nanos}.txt", std::process::id()));
         if let Err(e) = std::fs::write(&file, text + "\n") {
             self.error = Some(format!("bulk rename: {e}"));
             return;
         }
         self.clear_marks();
-        self.spawn(format!("Renaming {} in {editor}", plural(old.len())), move || {
-            let fail = |e: String| TaskDone { summary: "Bulk rename".into(), errors: vec![e], select: None, record: None };
-            // `sh -c` lets FM_EDITOR contain arguments, e.g. "kitty nvim".
-            let status = Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
-            let text = std::fs::read_to_string(&file);
-            let _ = std::fs::remove_file(&file);
-            match status {
-                Err(e) => return fail(format!("cannot run {editor}: {e}")),
-                Ok(s) if !s.success() => return fail(format!("{editor} exited with {s}; nothing renamed")),
-                Ok(_) => {}
-            }
-            let text = match text {
-                Ok(t) => t,
-                Err(e) => return fail(e.to_string()),
-            };
-            match ops::plan_bulk_rename(&old, &text, &base) {
-                Err(e) => fail(e),
-                Ok(plan) => {
-                    let r = ops::execute_bulk_rename(&plan);
-                    let label = format!("rename {}", plural(r.done.len()));
-                    TaskDone {
-                        summary: format!("Renamed {}", plural(r.done.len())),
-                        select: r.done.first().cloned(),
-                        errors: r.errors,
-                        record: Some(Record::New(Op { label, steps: r.steps })),
+        self.spawn(
+            format!("Renaming {} in {editor}", plural(old.len())),
+            move || {
+                let fail = |e: String| TaskDone {
+                    summary: "Bulk rename".into(),
+                    errors: vec![e],
+                    select: None,
+                    record: None,
+                };
+                // `sh -c` lets FM_EDITOR contain arguments, e.g. "kitty nvim".
+                let status = Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("{editor} \"$1\""))
+                    .arg("sh")
+                    .arg(&file)
+                    .status();
+                let text = std::fs::read_to_string(&file);
+                let _ = std::fs::remove_file(&file);
+                match status {
+                    Err(e) => return fail(format!("cannot run {editor}: {e}")),
+                    Ok(s) if !s.success() => {
+                        return fail(format!("{editor} exited with {s}; nothing renamed"));
+                    }
+                    Ok(_) => {}
+                }
+                let text = match text {
+                    Ok(t) => t,
+                    Err(e) => return fail(e.to_string()),
+                };
+                match ops::plan_bulk_rename(&old, &text, &base) {
+                    Err(e) => fail(e),
+                    Ok(plan) => {
+                        let r = ops::execute_bulk_rename(&plan);
+                        let label = format!("rename {}", plural(r.done.len()));
+                        TaskDone {
+                            summary: format!("Renamed {}", plural(r.done.len())),
+                            select: r.done.first().cloned(),
+                            errors: r.errors,
+                            record: Some(Record::New(Op {
+                                label,
+                                steps: r.steps,
+                            })),
+                        }
                     }
                 }
-            }
-        });
+            },
+        );
     }
 
     /// A `[[run]]` command: `sh -c cmd sh <targets>` in the current folder.
@@ -752,12 +857,21 @@ impl App {
                 Err(e) => vec![format!("cannot run: {e}")],
                 Ok(o) if !o.status.success() => {
                     let stderr = String::from_utf8_lossy(&o.stderr);
-                    let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+                    let last = stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("");
                     vec![format!("{} {last}", o.status)]
                 }
                 Ok(_) => Vec::new(),
             };
-            TaskDone { summary: format!("Ran: {desc}"), errors, select: None, record: None }
+            TaskDone {
+                summary: format!("Ran: {desc}"),
+                errors,
+                select: None,
+                record: None,
+            }
         });
     }
 
@@ -765,7 +879,12 @@ impl App {
     /// for), else the system's default text editor.
     pub fn edit_file(&mut self, path: &Path, editor: Option<&str>) {
         let result = match editor {
-            Some(ed) => Command::new("sh").arg("-c").arg(format!("{ed} \"$1\"")).arg("sh").arg(path).spawn(),
+            Some(ed) => Command::new("sh")
+                .arg("-c")
+                .arg(format!("{ed} \"$1\""))
+                .arg("sh")
+                .arg(path)
+                .spawn(),
             None if cfg!(target_os = "macos") => Command::new("open").arg("-t").arg(path).spawn(),
             None => Command::new("xdg-open").arg(path).spawn(),
         };
@@ -801,7 +920,10 @@ impl App {
             let mut errors = Vec::new();
             for a in &archives {
                 match crate::archive::extract(a, &dir) {
-                    Ok(path) => steps.push(ops::Step::Create { path, trashed: None }),
+                    Ok(path) => steps.push(ops::Step::Create {
+                        path,
+                        trashed: None,
+                    }),
                     Err(e) => errors.push(format!("{}: {e}", file_name(a))),
                 }
             }
@@ -817,7 +939,10 @@ impl App {
                 summary: format!("Extracted {what}"),
                 errors,
                 select,
-                record: Some(Record::New(Op { label: format!("extract {what}"), steps })),
+                record: Some(Record::New(Op {
+                    label: format!("extract {what}"),
+                    steps,
+                })),
             }
         });
     }
@@ -851,7 +976,12 @@ impl App {
                 Direction::Undo => Record::Undone(op),
                 Direction::Redo => Record::Redone(op),
             };
-            TaskDone { summary: format!("{done}: {label}"), errors, select, record: Some(record) }
+            TaskDone {
+                summary: format!("{done}: {label}"),
+                errors,
+                select,
+                record: Some(record),
+            }
         });
     }
 
@@ -884,7 +1014,12 @@ impl App {
         std::thread::spawn(move || {
             let _ = tx.send(job());
         });
-        self.tasks.push(Task { label, rx, progress, started: Instant::now() });
+        self.tasks.push(Task {
+            label,
+            rx,
+            progress,
+            started: Instant::now(),
+        });
     }
 
     pub fn task_infos(&self) -> impl Iterator<Item = TaskInfo<'_>> {
@@ -892,10 +1027,18 @@ impl App {
             let bytes = t.progress.as_ref().map(|p| {
                 let (done, total) = p.bytes();
                 let secs = t.started.elapsed().as_secs_f64();
-                (done, total, if secs > 0.0 { done as f64 / secs } else { 0.0 })
+                (
+                    done,
+                    total,
+                    if secs > 0.0 { done as f64 / secs } else { 0.0 },
+                )
             });
             let cancelling = t.progress.as_ref().is_some_and(|p| p.is_cancelled());
-            TaskInfo { label: &t.label, bytes, cancelling }
+            TaskInfo {
+                label: &t.label,
+                bytes,
+                cancelling,
+            }
         })
     }
 
@@ -952,7 +1095,11 @@ impl App {
             match done.errors.as_slice() {
                 [] => self.message = Some(done.summary),
                 [first, rest @ ..] => {
-                    let more = if rest.is_empty() { String::new() } else { format!(" (+{} more)", rest.len()) };
+                    let more = if rest.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (+{} more)", rest.len())
+                    };
                     self.error = Some(format!("{}; error: {first}{more}", done.summary));
                 }
             }
@@ -988,12 +1135,18 @@ fn file_info(e: &Entry) -> FileInfo {
     let meta = std::fs::metadata(&e.path).ok();
     let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| {
         let ts = jiff::Timestamp::try_from(t).ok()?;
-        Some(ts.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
+        Some(
+            ts.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string(),
+        )
     });
     FileInfo {
         size: (!e.is_dir).then_some(e.size),
         modified,
-        permissions: meta.as_ref().map_or_else(String::new, |m| permissions(m, e.is_symlink)),
+        permissions: meta
+            .as_ref()
+            .map_or_else(String::new, |m| permissions(m, e.is_symlink)),
         link_target: e
             .is_symlink
             .then(|| std::fs::read_link(&e.path).ok())
@@ -1006,22 +1159,42 @@ fn file_info(e: &Entry) -> FileInfo {
 fn permissions(meta: &std::fs::Metadata, is_symlink: bool) -> String {
     use std::os::unix::fs::PermissionsExt;
     let mode = meta.permissions().mode();
-    let kind = if is_symlink { 'l' } else if meta.is_dir() { 'd' } else { '-' };
-    let bits = "rwxrwxrwx".chars().enumerate().map(|(i, c)| if mode & (1 << (8 - i)) != 0 { c } else { '-' });
+    let kind = if is_symlink {
+        'l'
+    } else if meta.is_dir() {
+        'd'
+    } else {
+        '-'
+    };
+    let bits = "rwxrwxrwx"
+        .chars()
+        .enumerate()
+        .map(|(i, c)| if mode & (1 << (8 - i)) != 0 { c } else { '-' });
     std::iter::once(kind).chain(bits).collect()
 }
 
 #[cfg(not(unix))]
 fn permissions(meta: &std::fs::Metadata, _is_symlink: bool) -> String {
-    if meta.permissions().readonly() { "read-only".into() } else { String::new() }
+    if meta.permissions().readonly() {
+        "read-only".into()
+    } else {
+        String::new()
+    }
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+    p.file_name()
+        .unwrap_or(p.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn plural(n: usize) -> String {
-    if n == 1 { "1 item".into() } else { format!("{n} items") }
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
+    }
 }
 
 #[cfg(test)]

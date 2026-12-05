@@ -35,7 +35,9 @@ fn main() -> Result<()> {
         // Opened from Finder, the Dock or Spotlight, the working folder is
         // "/", which is not a useful place to start.
         (None, Some(c)) if !(as_app && c == std::path::Path::new("/")) => c,
-        _ => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")),
+        _ => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/")),
     };
     let start = start.canonicalize()?;
 
@@ -45,6 +47,12 @@ fn main() -> Result<()> {
         .with_inner_size([1100.0, 700.0])
         .with_min_inner_size([500.0, 300.0]);
     viewport = match cfg.general.decorations() {
+        // Like Ghostty: keep the traffic lights, but let fm paint the title
+        // bar in its own background color instead of the system gray.
+        Decorations::Full if cfg!(target_os = "macos") => viewport
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+            .with_fullsize_content_view(true),
         Decorations::Full => viewport,
         // macOS can drop just the title bar and keep a normal resizable
         // window; elsewhere the closest thing is no decorations at all.
@@ -55,7 +63,10 @@ fn main() -> Result<()> {
             .with_fullsize_content_view(true),
         Decorations::NoTitlebar | Decorations::None => viewport.with_decorations(false),
     };
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
 
     eframe::run_native(
         "fm",

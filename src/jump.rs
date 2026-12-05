@@ -24,7 +24,10 @@ pub struct JumpDb {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// `$XDG_DATA_HOME/fm`, default `~/.local/share/fm`: where fm keeps state.
@@ -41,7 +44,10 @@ pub fn db_path() -> Option<PathBuf> {
 
 impl JumpDb {
     pub fn in_memory() -> Self {
-        JumpDb { dirs: HashMap::new(), file: None }
+        JumpDb {
+            dirs: HashMap::new(),
+            file: None,
+        }
     }
 
     /// Load the database file. Tests never touch the real file.
@@ -49,8 +55,13 @@ impl JumpDb {
         if cfg!(test) {
             return Self::in_memory();
         }
-        let Some(file) = db_path() else { return Self::in_memory() };
-        let mut db = JumpDb { dirs: HashMap::new(), file: Some(file.clone()) };
+        let Some(file) = db_path() else {
+            return Self::in_memory();
+        };
+        let mut db = JumpDb {
+            dirs: HashMap::new(),
+            file: Some(file.clone()),
+        };
         if let Ok(text) = std::fs::read_to_string(&file) {
             db.parse(&text);
         }
@@ -60,8 +71,13 @@ impl JumpDb {
     fn parse(&mut self, text: &str) {
         for line in text.lines() {
             let mut parts = line.splitn(3, '\t');
-            let (Some(rank), Some(last), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            let (Ok(rank), Ok(last)) = (rank.parse::<f64>(), last.parse::<u64>()) else { continue };
+            let (Some(rank), Some(last), Some(path)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let (Ok(rank), Ok(last)) = (rank.parse::<f64>(), last.parse::<u64>()) else {
+                continue;
+            };
             self.dirs.insert(PathBuf::from(path), Visit { rank, last });
         }
     }
@@ -71,7 +87,9 @@ impl JumpDb {
         let mut out = String::new();
         for (path, v) in &self.dirs {
             // Tabs/newlines in a path would break the format; skip those.
-            let Some(p) = path.to_str().filter(|p| !p.contains(['\t', '\n'])) else { continue };
+            let Some(p) = path.to_str().filter(|p| !p.contains(['\t', '\n'])) else {
+                continue;
+            };
             out.push_str(&format!("{:.3}\t{}\t{}\n", v.rank, v.last, p));
         }
         if let Some(dir) = file.parent() {
@@ -90,7 +108,10 @@ impl JumpDb {
     }
 
     fn visit_at(&mut self, path: &Path, time: u64) {
-        let v = self.dirs.entry(path.to_path_buf()).or_insert(Visit { rank: 0.0, last: time });
+        let v = self.dirs.entry(path.to_path_buf()).or_insert(Visit {
+            rank: 0.0,
+            last: time,
+        });
         v.rank += 1.0;
         v.last = time;
         let total: f64 = self.dirs.values().map(|v| v.rank).sum();
@@ -124,7 +145,11 @@ impl JumpDb {
     }
 
     fn ranked_at(&self, now: u64) -> Vec<PathBuf> {
-        let mut list: Vec<(f64, &PathBuf)> = self.dirs.iter().map(|(p, v)| (Self::score(v, now), p)).collect();
+        let mut list: Vec<(f64, &PathBuf)> = self
+            .dirs
+            .iter()
+            .map(|(p, v)| (Self::score(v, now), p))
+            .collect();
         list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
         list.into_iter().map(|(_, p)| p.clone()).collect()
     }
@@ -142,7 +167,10 @@ mod tests {
             db.visit_at(Path::new("/often"), t);
         }
         db.visit_at(Path::new("/once"), t);
-        assert_eq!(db.ranked_at(t + 10), [PathBuf::from("/often"), PathBuf::from("/once")]);
+        assert_eq!(
+            db.ranked_at(t + 10),
+            [PathBuf::from("/often"), PathBuf::from("/once")]
+        );
 
         // A month later, a fresh visit beats the old frequent one.
         let later = t + 30 * 86_400;

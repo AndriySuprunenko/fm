@@ -140,7 +140,10 @@ pub fn load() -> (Config, Vec<String>) {
     let path = path();
     match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
-        Err(e) => (Config::default(), vec![format!("cannot read {}: {e}", path.display())]),
+        Err(e) => (
+            Config::default(),
+            vec![format!("cannot read {}: {e}", path.display())],
+        ),
         Ok(text) => parse(&text),
     }
 }
@@ -152,7 +155,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             (cfg, warnings)
         }
         // toml errors are multi-line with a source snippet; keep it short.
-        Err(e) => (Config::default(), vec![format!("config ignored: {}", e.message())]),
+        Err(e) => (
+            Config::default(),
+            vec![format!("config ignored: {}", e.message())],
+        ),
     }
 }
 
@@ -161,7 +167,13 @@ impl Config {
     fn check(&self) -> Vec<String> {
         let mut w = Vec::new();
         let t = &self.theme;
-        for (name, value) in [("dir", &t.dir), ("link", &t.link), ("mark", &t.mark), ("yank", &t.yank), ("cut", &t.cut)] {
+        for (name, value) in [
+            ("dir", &t.dir),
+            ("link", &t.link),
+            ("mark", &t.mark),
+            ("yank", &t.yank),
+            ("cut", &t.cut),
+        ] {
             if let Some(v) = value {
                 if let Err(e) = parse_color(v) {
                     w.push(format!("theme.{name}: {e}"));
@@ -170,19 +182,28 @@ impl Config {
         }
         if let Some(mode) = &t.mode {
             if !crate::style::THEMES.contains(&mode.as_str()) {
-                w.push(format!("theme.mode: expected one of {}, got {mode:?}", crate::style::THEMES.join(", ")));
+                w.push(format!(
+                    "theme.mode: expected one of {}, got {mode:?}",
+                    crate::style::THEMES.join(", ")
+                ));
             }
         }
         for (kind, color) in &t.icons {
             if !crate::style::KIND_NAMES.contains(&kind.as_str()) {
-                w.push(format!("theme.icons: unknown kind {kind:?} (choose from: {})", crate::style::KIND_NAMES.join(", ")));
+                w.push(format!(
+                    "theme.icons: unknown kind {kind:?} (choose from: {})",
+                    crate::style::KIND_NAMES.join(", ")
+                ));
             } else if let Err(e) = parse_color(color) {
                 w.push(format!("theme.icons.{kind}: {e}"));
             }
         }
         if let Some(s) = &t.syntax {
             if !SYNTAX_THEMES.contains(&s.as_str()) {
-                w.push(format!("theme.syntax: unknown theme {s:?} (choose one of: {})", SYNTAX_THEMES.join(", ")));
+                w.push(format!(
+                    "theme.syntax: unknown theme {s:?} (choose one of: {})",
+                    SYNTAX_THEMES.join(", ")
+                ));
             }
         }
         let g = &self.general;
@@ -205,7 +226,9 @@ impl Config {
 
 /// `#rrggbb` or `#rgb`.
 pub fn parse_color(s: &str) -> Result<[u8; 3], String> {
-    let hex = s.strip_prefix('#').ok_or_else(|| format!("{s:?} should look like \"#6ea0ff\""))?;
+    let hex = s
+        .strip_prefix('#')
+        .ok_or_else(|| format!("{s:?} should look like \"#6ea0ff\""))?;
     let digits: Vec<u8> = hex
         .chars()
         .map(|c| c.to_digit(16).map(|d| d as u8))
@@ -220,7 +243,11 @@ pub fn parse_color(s: &str) -> Result<[u8; 3], String> {
 
 fn toml_list(keys: &[&str]) -> String {
     let quoted: Vec<String> = keys.iter().map(|k| format!("{k:?}")).collect();
-    if quoted.len() == 1 { quoted[0].clone() } else { format!("[{}]", quoted.join(", ")) }
+    if quoted.len() == 1 {
+        quoted[0].clone()
+    } else {
+        format!("[{}]", quoted.join(", "))
+    }
 }
 
 /// A fully commented config listing every option and default binding.
@@ -244,7 +271,10 @@ pub fn template() -> String {
 # syntax = "base16-ocean.dark"
 "##,
     );
-    out.push_str(&format!("#   syntax themes: {}\n", SYNTAX_THEMES.join(", ")));
+    out.push_str(&format!(
+        "#   syntax themes: {}\n",
+        SYNTAX_THEMES.join(", ")
+    ));
     out.push_str(
         r##"# dir  = "#9fb4ff"
 # link = "#6fd3c9"
@@ -275,7 +305,12 @@ pub fn template() -> String {
     );
     let width = DEFAULTS.iter().map(|d| d.name.len()).max().unwrap_or(0);
     for d in DEFAULTS {
-        out.push_str(&format!("# {:width$} = {:28} # {}\n", d.name, toml_list(d.keys), d.desc));
+        out.push_str(&format!(
+            "# {:width$} = {:28} # {}\n",
+            d.name,
+            toml_list(d.keys),
+            d.desc
+        ));
     }
     out.push_str(
         r##"
@@ -317,9 +352,16 @@ mod tests {
             .map(|l| {
                 let body = l.strip_prefix("# ").unwrap_or(l);
                 let is_setting = body.split_once(" = ").is_some_and(|(k, _)| {
-                    !k.trim().is_empty() && k.trim().chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                    !k.trim().is_empty()
+                        && k.trim().chars().all(|c| c.is_ascii_lowercase() || c == '_')
                 });
-                if is_setting || body.starts_with("[[run]]") || body.starts_with("[theme.icons]") || body.starts_with("keys") || body.starts_with("cmd") || body.starts_with("desc") {
+                if is_setting
+                    || body.starts_with("[[run]]")
+                    || body.starts_with("[theme.icons]")
+                    || body.starts_with("keys")
+                    || body.starts_with("cmd")
+                    || body.starts_with("desc")
+                {
                     format!("{body}\n")
                 } else {
                     format!("{l}\n")

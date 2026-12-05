@@ -41,8 +41,18 @@ pub enum Preview {
     Loading,
     Dir(Vec<Entry>),
     /// One Vec<Span> per line. `language` is the detected syntax, if any.
-    Text { lines: Vec<Vec<Span>>, language: Option<String>, truncated: bool },
-    Image { width: u32, height: u32, rgba: Vec<u8>, original: (u32, u32), source: &'static str },
+    Text {
+        lines: Vec<Vec<Span>>,
+        language: Option<String>,
+        truncated: bool,
+    },
+    Image {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        original: (u32, u32),
+        source: &'static str,
+    },
     Hex(String),
     /// Contents of a zip, tar, 7z … file.
     Archive(crate::archive::Listing),
@@ -91,7 +101,12 @@ impl Previewer {
             .name("preview".into())
             .spawn(move || worker(slot2, tx, waker2, theme2))
             .expect("spawn preview thread");
-        Self { slot, theme, rx, waker }
+        Self {
+            slot,
+            theme,
+            rx,
+            waker,
+        }
     }
 
     pub fn set_syntax_theme(&self, name: &str) {
@@ -144,7 +159,11 @@ fn worker(
             }
         };
         let theme_name = theme.lock().unwrap().clone();
-        let side = if large { LARGE_IMAGE_SIDE } else { MAX_IMAGE_SIDE };
+        let side = if large {
+            LARGE_IMAGE_SIDE
+        } else {
+            MAX_IMAGE_SIDE
+        };
         let preview = build(&req.path, &theme_name, side);
         if tx.send((req.id, req.path, preview, large)).is_err() {
             return; // app is gone
@@ -158,11 +177,16 @@ fn worker(
 // ---- building previews ---------------------------------------------------
 
 fn extension(path: &Path) -> String {
-    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 fn is_image(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff")
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff"
+    )
 }
 
 /// Formats macOS Quick Look can thumbnail. Only these are sent to it:
@@ -170,11 +194,42 @@ fn is_image(ext: &str) -> bool {
 fn quicklook_supports(ext: &str) -> bool {
     matches!(
         ext,
-        "pdf" | "svg" | "heic" | "heif" | "avif" | "psd" | "ai" | "eps" | "raw" | "cr2" | "nef" | "dng"
-            | "mov" | "mp4" | "m4v" | "avi" | "3gp"
-            | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "pages" | "numbers" | "key" | "rtf" | "epub"
-            | "ttf" | "otf" | "ttc" | "woff" | "woff2"
-            | "usdz" | "stl" | "obj"
+        "pdf"
+            | "svg"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "psd"
+            | "ai"
+            | "eps"
+            | "raw"
+            | "cr2"
+            | "nef"
+            | "dng"
+            | "mov"
+            | "mp4"
+            | "m4v"
+            | "avi"
+            | "3gp"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "pages"
+            | "numbers"
+            | "key"
+            | "rtf"
+            | "epub"
+            | "ttf"
+            | "otf"
+            | "ttc"
+            | "woff"
+            | "woff2"
+            | "usdz"
+            | "stl"
+            | "obj"
     )
 }
 
@@ -192,7 +247,10 @@ pub fn build(path: &Path, theme: &str, max_side: u32) -> Preview {
             Err(e) => Preview::Error(format!("cannot decode image: {e}")),
         };
     }
-    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
     if crate::archive::is_archive(&name) {
         return match crate::archive::list(path) {
             Ok(listing) => Preview::Archive(listing),
@@ -210,13 +268,22 @@ pub fn build(path: &Path, theme: &str, max_side: u32) -> Preview {
         return Preview::Error(e.to_string());
     }
     if buf.is_empty() {
-        return Preview::Text { lines: Vec::new(), language: None, truncated: false };
+        return Preview::Text {
+            lines: Vec::new(),
+            language: None,
+            truncated: false,
+        };
     }
     // A NUL byte in the first chunk is a good-enough binary heuristic.
     if buf.contains(&0) {
         return Preview::Hex(hex_dump(&buf[..buf.len().min(HEX_BYTES)]));
     }
-    text_preview(path, &String::from_utf8_lossy(&buf), buf.len() == MAX_BYTES, theme)
+    text_preview(
+        path,
+        &String::from_utf8_lossy(&buf),
+        buf.len() == MAX_BYTES,
+        theme,
+    )
 }
 
 fn image_preview(img: image::DynamicImage, source: &'static str, max_side: u32) -> Preview {
@@ -227,14 +294,25 @@ fn image_preview(img: image::DynamicImage, source: &'static str, max_side: u32) 
         img
     };
     let rgba = img.to_rgba8();
-    Preview::Image { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), original, source }
+    Preview::Image {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+        original,
+        source,
+    }
 }
 
 // ---- text and syntax highlighting -------------------------------------------
 
 fn syntax_assets() -> &'static (SyntaxSet, ThemeSet) {
     static ASSETS: OnceLock<(SyntaxSet, ThemeSet)> = OnceLock::new();
-    ASSETS.get_or_init(|| (SyntaxSet::load_defaults_newlines(), ThemeSet::load_defaults()))
+    ASSETS.get_or_init(|| {
+        (
+            SyntaxSet::load_defaults_newlines(),
+            ThemeSet::load_defaults(),
+        )
+    })
 }
 
 /// Cut a line to `MAX_LINE_CHARS` (minified files can have huge lines).
@@ -253,8 +331,14 @@ fn text_preview(path: &Path, text: &str, mut truncated: bool, theme: &str) -> Pr
     }
 
     let (syntaxes, themes) = syntax_assets();
-    let theme = themes.themes.get(theme).unwrap_or(&themes.themes[DEFAULT_SYNTAX_THEME]);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let theme = themes
+        .themes
+        .get(theme)
+        .unwrap_or(&themes.themes[DEFAULT_SYNTAX_THEME]);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let syntax = syntaxes
         .find_syntax_by_extension(&extension(path))
         .or_else(|| syntaxes.find_syntax_by_extension(&name)) // Makefile, Dockerfile, ...
@@ -264,12 +348,21 @@ fn text_preview(path: &Path, text: &str, mut truncated: bool, theme: &str) -> Pr
     let plain = |lines: &[&str]| -> Vec<Vec<Span>> {
         lines
             .iter()
-            .map(|l| vec![Span { text: clip(l).replace('\t', "    "), color: None }])
+            .map(|l| {
+                vec![Span {
+                    text: clip(l).replace('\t', "    "),
+                    color: None,
+                }]
+            })
             .collect()
     };
 
     let Some(syntax) = syntax else {
-        return Preview::Text { lines: plain(&lines), language: None, truncated };
+        return Preview::Text {
+            lines: plain(&lines),
+            language: None,
+            truncated,
+        };
     };
 
     let mut highlighter = HighlightLines::new(syntax, theme);
@@ -278,7 +371,11 @@ fn text_preview(path: &Path, text: &str, mut truncated: bool, theme: &str) -> Pr
     let joined: String = lines.iter().map(|l| format!("{}\n", clip(l))).collect();
     for line in LinesWithEndings::from(&joined) {
         let Ok(ranges) = highlighter.highlight_line(line, syntaxes) else {
-            return Preview::Text { lines: plain(&lines), language: None, truncated };
+            return Preview::Text {
+                lines: plain(&lines),
+                language: None,
+                truncated,
+            };
         };
         out.push(
             ranges
@@ -291,7 +388,11 @@ fn text_preview(path: &Path, text: &str, mut truncated: bool, theme: &str) -> Pr
                 .collect(),
         );
     }
-    Preview::Text { lines: out, language: Some(syntax.name.clone()), truncated }
+    Preview::Text {
+        lines: out,
+        language: Some(syntax.name.clone()),
+        truncated,
+    }
 }
 
 // ---- binary files ---------------------------------------------------------
@@ -311,7 +412,13 @@ pub fn hex_dump(bytes: &[u8]) -> String {
             }
         }
         out.push_str(" |");
-        out.extend(chunk.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }));
+        out.extend(chunk.iter().map(|&b| {
+            if b.is_ascii_graphic() || b == b' ' {
+                b as char
+            } else {
+                '.'
+            }
+        }));
         out.push_str("|\n");
     }
     out
@@ -343,7 +450,9 @@ fn quicklook(path: &Path, max_side: u32) -> Option<Preview> {
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -367,15 +476,28 @@ mod tests {
     fn hex_dump_layout() {
         let dump = hex_dump(b"ELF\x00\x01hello world!!!!!xyz");
         let first = dump.lines().next().unwrap();
-        assert!(first.starts_with("00000000  45 4c 46 00 01 68 65 6c  6c 6f"), "{first}");
+        assert!(
+            first.starts_with("00000000  45 4c 46 00 01 68 65 6c  6c 6f"),
+            "{first}"
+        );
         assert!(first.ends_with("|ELF..hello world|"), "{first}");
         assert!(dump.lines().nth(1).unwrap().starts_with("00000010  21"));
     }
 
     #[test]
     fn highlights_rust_source() {
-        let p = text_preview(Path::new("x.rs"), "fn main() {\n    let x = 1;\n}\n", false, "InspiredGitHub");
-        let Preview::Text { lines, language, .. } = p else { panic!("not text") };
+        let p = text_preview(
+            Path::new("x.rs"),
+            "fn main() {\n    let x = 1;\n}\n",
+            false,
+            "InspiredGitHub",
+        );
+        let Preview::Text {
+            lines, language, ..
+        } = p
+        else {
+            panic!("not text")
+        };
         assert_eq!(language.as_deref(), Some("Rust"));
         assert_eq!(lines.len(), 3);
         // `fn` keyword gets a color different from the identifier after it.
@@ -387,8 +509,18 @@ mod tests {
 
     #[test]
     fn plain_text_without_known_syntax() {
-        let p = text_preview(Path::new("notes.unknownext"), "hello\tworld\n", false, DEFAULT_SYNTAX_THEME);
-        let Preview::Text { lines, language, .. } = p else { panic!("not text") };
+        let p = text_preview(
+            Path::new("notes.unknownext"),
+            "hello\tworld\n",
+            false,
+            DEFAULT_SYNTAX_THEME,
+        );
+        let Preview::Text {
+            lines, language, ..
+        } = p
+        else {
+            panic!("not text")
+        };
         assert_eq!(language, None);
         assert_eq!(lines[0][0].text, "hello    world");
     }
