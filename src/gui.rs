@@ -293,6 +293,7 @@ impl Gui {
             Mode::Confirm(kind) => self.on_confirm(kind, token),
             Mode::Finder => self.on_finder_key(token),
             Mode::Mark { set } => self.on_mark_key(set, token),
+            Mode::QuickLook => self.on_quick_look_key(ctx, token),
             // The text box gets the keys itself; we only watch for apply/cancel.
             Mode::BulkRename => match token {
                 "<Esc>" => self.finish_bulk(false),
@@ -456,6 +457,14 @@ impl Gui {
             Action::SetMark => self.mode = Mode::Mark { set: true },
             Action::GoToMark => self.mode = Mode::Mark { set: false },
             Action::CancelTasks => app.cancel_tasks(),
+            Action::Undo => (0..n).for_each(|_| app.undo()),
+            Action::Redo => (0..n).for_each(|_| app.redo()),
+            Action::Extract => app.extract(),
+            Action::QuickLook => {
+                if app.hovered().is_some() {
+                    self.mode = Mode::QuickLook;
+                }
+            }
             Action::Find => {
                 let title = format!("Find in {}", tilde(&app.cwd));
                 let finder = Finder::files(title, app.cwd.clone(), app.show_hidden);
@@ -546,6 +555,77 @@ impl Gui {
     }
 
     /// While waiting for the key, list the bookmarks (like which-key).
+    /// Keys while the big preview is open: moving keeps it open (showing
+    /// the next file), Space / Esc / q close it, any other command closes
+    /// it and runs.
+    fn on_quick_look_key(&mut self, ctx: &Context, token: &str) {
+        if matches!(token, "<Esc>" | "q") {
+            self.mode = Mode::Normal;
+            return;
+        }
+        if let Feed::Matched(action, count) = self.keys.feed(token) {
+            match action {
+                Action::QuickLook => self.mode = Mode::Normal,
+                Action::Down
+                | Action::Up
+                | Action::Top
+                | Action::Bottom
+                | Action::HalfPageDown
+                | Action::HalfPageUp
+                | Action::PageDown
+                | Action::PageUp
+                | Action::PreviewDown
+                | Action::PreviewUp
+                | Action::ToggleMark => self.run(ctx, action, count),
+                _ => {
+                    self.mode = Mode::Normal;
+                    self.run(ctx, action, count);
+                }
+            }
+        }
+    }
+
+    /// The big preview: most of the window, over a dimmed background.
+    fn quick_look(&mut self, ctx: &Context) -> Option<Click> {
+        if self.mode != Mode::QuickLook {
+            return None;
+        }
+        let Some(name) = self.app.hovered().map(|e| e.name.clone()) else {
+            self.mode = Mode::Normal;
+            return None;
+        };
+        let p = self.colors.palette;
+        let screen = ctx.content_rect();
+        let dim = Color32::from_black_alpha(if p.dark { 150 } else { 90 });
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("quick_look_dim")))
+            .rect_filled(screen, 0.0, dim);
+        let size = egui::vec2(screen.width() * 0.88, screen.height() * 0.88);
+        let preview = self.app.preview.clone();
+        let mut click = None;
+        egui::Area::new(egui::Id::unique("quick_look"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.center() - size / 2.0)
+            .show(ctx, |ui| {
+                egui::Frame::window(ui.style()).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+                    let inner = size - egui::vec2(32.0, 32.0);
+                    ui.set_min_size(inner);
+                    ui.set_max_size(inner);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&name).strong().size(16.0).color(p.text)).truncate());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new("Space / Esc close   j k next   J K scroll").color(p.weak).size(12.0));
+                        });
+                    });
+                    ui.add_space(8.0);
+                    click = self.preview_body(ui, &preview, "quick_look", true);
+                });
+            });
+        if click.is_some() {
+            self.mode = Mode::Normal;
+        }
+        click
+    }
+
     fn marks_popup(&self, ctx: &Context) {
         let Mode::Mark { set } = self.mode else { return };
         egui::Area::new(egui::Id::unique("marks"))
@@ -793,6 +873,18 @@ impl Gui {
                     self.app.delete_bookmarks(&keys);
                 }
             }
+            "undo" | "u" => self.app.undo(),
+            "redo" | "red" => self.app.redo(),
+            "undolist" | "undol" => {
+                let (undo, redo) = self.app.history.labels();
+                self.app.message = Some(if undo.is_empty() && redo.is_empty() {
+                    "No undo history yet".into()
+                } else {
+                    let list = |v: &[&str]| if v.is_empty() { "—".to_string() } else { v.join(", ") };
+                    format!("Undo: {}    Redo: {}", list(&undo), list(&redo))
+                });
+            }
+            "extract" => self.app.extract(),
             "config" => self.open_config(),
             "source" => self.reload_config(ctx),
             _ if cmd.parse::<usize>().is_ok() => {
@@ -870,8 +962,10 @@ impl Gui {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        for (i, (name, dir, last)) in self.crumbs().into_iter().enumerate() {
-                            if i > 0 {
+                        let crumbs = self.crumbs();
+                        for (i, (name, dir, last)) in crumbs.iter().cloned().enumerate() {
+                            // The root is shown as "/" already; no separator after it.
+                            if i > 0 && crumbs[i - 1].0 != "/" {
                                 ui.label(RichText::new("/").color(p.weak.gamma_multiply(0.6)));
                             }
                             let text = if last {
@@ -953,6 +1047,7 @@ impl Gui {
                     marked: in_visual || self.app.is_marked(&e.path),
                     show_size: true,
                     clip: clip.as_ref().and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
+                    indent: 0.0,
                 };
                 let resp = entry_row(ui, e, style, &self.colors);
                 if style.selected && self.scroll_to_cursor {
@@ -986,14 +1081,23 @@ impl Gui {
                 .show(ui, |ui| self.details_card(ui, &preview));
         }
         self.preview_title(ui);
+        // While the big preview is open, it owns J / K scrolling.
+        let take_scroll = self.mode != Mode::QuickLook;
+        self.preview_body(ui, &preview, "preview", take_scroll)
+    }
 
+    /// The preview itself (text, image, folder, archive …), in the side
+    /// pane or in the big Quick Look view.
+    fn preview_body(&mut self, ui: &mut Ui, preview: &Preview, salt: &str, take_scroll: bool) -> Option<Click> {
         let mut click = None;
-        let salt = ("preview", self.app.preview_id);
+        let salt = (salt, self.app.preview_id);
         let mut area = ScrollArea::both().id_salt(salt).auto_shrink(false);
-        if let Some(y) = self.preview_scroll_to.take() {
-            area = area.vertical_scroll_offset(y);
+        if take_scroll {
+            if let Some(y) = self.preview_scroll_to.take() {
+                area = area.vertical_scroll_offset(y);
+            }
         }
-        match &*preview {
+        match preview {
             Preview::Dir(entries) => {
                 let out = area.show(ui, |ui| {
                     for e in entries {
@@ -1003,7 +1107,9 @@ impl Gui {
                         }
                     }
                 });
-                self.preview_offset = out.state.clamped_offset().y;
+                if take_scroll {
+                    self.preview_offset = out.state.clamped_offset().y;
+                }
             }
             Preview::Text { lines, .. } if lines.is_empty() => {
                 ui.label(RichText::new("empty file").weak().italics());
@@ -1011,13 +1117,17 @@ impl Gui {
             Preview::Text { lines, .. } => {
                 let job = highlighted_job(ui, lines);
                 let out = area.show(ui, |ui| ui.add(egui::Label::new(job).extend()));
-                self.preview_offset = out.state.clamped_offset().y;
+                if take_scroll {
+                    self.preview_offset = out.state.clamped_offset().y;
+                }
             }
             Preview::Hex(dump) => {
                 let out = area.show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(dump).monospace().size(12.0)).extend())
                 });
-                self.preview_offset = out.state.clamped_offset().y;
+                if take_scroll {
+                    self.preview_offset = out.state.clamped_offset().y;
+                }
             }
             Preview::Image { width, height, rgba, .. } => {
                 let id = self.app.preview_id;
@@ -1053,6 +1163,32 @@ impl Gui {
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                 }
             }
+            Preview::Archive(listing) => {
+                let mut summary = format!("{} · {} uncompressed", plural_files(listing.files), human_size(listing.size));
+                if listing.truncated {
+                    summary.push_str(" · first 5000 entries");
+                }
+                ui.label(RichText::new(summary).color(self.colors.palette.weak).size(12.5));
+                ui.add_space(4.0);
+                let colors = self.colors;
+                let out = area.show_rows(ui, ROW_HEIGHT, listing.items.len(), |ui, range| {
+                    for item in &listing.items[range] {
+                        let name = item.path.rsplit('/').next().unwrap_or(&item.path).to_string();
+                        let e = Entry {
+                            name,
+                            path: PathBuf::from(&item.path),
+                            is_dir: item.is_dir,
+                            is_symlink: false,
+                            size: item.size,
+                        };
+                        let indent = item.path.matches('/').count() as f32 * 16.0;
+                        entry_row(ui, &e, RowStyle { show_size: true, indent, ..Default::default() }, &colors);
+                    }
+                });
+                if take_scroll {
+                    self.preview_offset = out.state.clamped_offset().y;
+                }
+            }
             Preview::Error(e) => {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -1078,6 +1214,10 @@ impl Gui {
         let type_name = match preview {
             Preview::Text { language: Some(lang), .. } if lang != "Plain Text" => lang.clone(),
             Preview::Hex(_) if kind == Kind::Other => "Binary file".into(),
+            Preview::Archive(_) => match crate::archive::format_name(&e.name) {
+                Some(f) => format!("{f} archive"),
+                None => kind.describe(&e.name),
+            },
             _ => kind.describe(&e.name),
         };
         rows.push(("Type", if e.is_symlink { format!("{type_name} (link)") } else { type_name }));
@@ -1091,6 +1231,11 @@ impl Gui {
                 if *source != "image" {
                     rows.push(("Preview", source.to_string()));
                 }
+            }
+            Preview::Archive(listing) => {
+                let more = if listing.truncated { "+" } else { "" };
+                rows.push(("Contains", format!("{}{more}", plural_files(listing.files))));
+                rows.push(("Unpacked", format!("{}{more}", human_size(listing.size))));
             }
             Preview::Text { lines, truncated, .. } => {
                 let n = lines.len();
@@ -1168,6 +1313,7 @@ impl Gui {
                 Mode::BulkRename => self.colors.yank,
                 Mode::Finder => Color32::from_rgb(120, 200, 120),
                 Mode::Mark { .. } => self.colors.mark,
+                Mode::QuickLook => self.colors.palette.accent,
             };
             egui::Frame::NONE.fill(badge_color).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 2)).show(
                 ui,
@@ -1519,6 +1665,10 @@ fn short_duration(secs: f64) -> String {
     }
 }
 
+fn plural_files(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
 /// `/Users/me/x` → `~/x`, for display.
 fn tilde(p: &Path) -> String {
     let s = p.display().to_string();
@@ -1542,6 +1692,8 @@ struct RowStyle {
     show_size: bool,
     /// In the clipboard: Some(false) = yanked, Some(true) = cut.
     clip: Option<bool>,
+    /// Extra left space, for nesting (archive contents).
+    indent: f32,
 }
 
 /// One full-width, clickable row for a file or folder: a rounded pill when
@@ -1598,7 +1750,8 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
     if dim {
         icon_color = icon_color.gamma_multiply(0.55);
     }
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + egui::vec2(18.0, 0.0), egui::vec2(15.0, 15.0));
+    let icon_rect =
+        egui::Rect::from_center_size(rect.left_center() + egui::vec2(18.0 + style.indent, 0.0), egui::vec2(15.0, 15.0));
     style::paint_icon(painter, icon_rect, kind, icon_color);
 
     let font = FontId::proportional(14.0);
@@ -1607,7 +1760,7 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         painter.layout_no_wrap(t.clone(), font.clone(), p.weak).size().x + 20.0
     });
     // Cut long names with "…" instead of running under the size column.
-    let name_left = rect.left() + 34.0;
+    let name_left = rect.left() + 34.0 + style.indent;
     let max_width = (rect.right() - 10.0 - size_width - name_left).max(10.0);
     let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), font.clone(), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
@@ -1696,6 +1849,7 @@ impl eframe::App for Gui {
         });
         self.page_rows = rows;
 
+        clicks.extend(self.quick_look(&ctx));
         self.which_key(&ctx);
         self.confirm_dialog(&ctx);
         self.bulk_dialog(&ctx);

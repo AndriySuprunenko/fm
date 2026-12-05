@@ -12,6 +12,7 @@ use crate::bookmarks::{self, Bookmark, Bookmarks};
 use crate::fs::{self, Entry};
 use crate::jump::JumpDb;
 use crate::ops;
+use crate::undo::{self, Direction, Op};
 use crate::preview::{Preview, Previewer};
 
 /// Facts about the hovered entry, shown above the preview.
@@ -40,6 +41,18 @@ struct TaskDone {
     errors: Vec<String>,
     /// Put the cursor here afterwards, if it is in the current folder.
     select: Option<PathBuf>,
+    /// What to remember for undo / redo.
+    record: Option<Record>,
+}
+
+/// How a finished task changes the undo history.
+enum Record {
+    /// A new action.
+    New(undo::Op),
+    /// Undone: it can be redone now.
+    Undone(undo::Op),
+    /// Redone: it can be undone again.
+    Redone(undo::Op),
 }
 
 /// A file operation running on a worker thread.
@@ -98,6 +111,8 @@ pub struct App {
     pub active_tab: usize,
     /// Visited folders, for `Z`.
     pub jumps: JumpDb,
+    /// Undo / redo history of file operations.
+    pub history: undo::History,
     /// `m` / `'` marks.
     pub bookmarks: Bookmarks,
 }
@@ -129,6 +144,7 @@ impl App {
             tabs: vec![TabSlot::default()],
             active_tab: 0,
             jumps: JumpDb::load(),
+            history: undo::History::default(),
             bookmarks: Bookmarks::load(),
         };
         app.jumps.visit(&app.cwd);
@@ -550,10 +566,12 @@ impl App {
             let r = ops::paste(&cb.paths, &dest, cb.cut, overwrite, &shared);
             let verb = if cb.cut { "Moved" } else { "Copied" };
             let stopped = if r.cancelled { " before you cancelled" } else { "" };
+            let what = if cb.cut { "move" } else { "copy" };
             TaskDone {
                 summary: format!("{verb} {}{stopped}", plural(r.done.len())),
                 select: r.done.first().cloned(),
                 errors: r.errors,
+                record: Some(Record::New(Op { label: format!("{what} {}", plural(r.done.len())), steps: r.steps })),
             }
         });
     }
@@ -562,8 +580,17 @@ impl App {
         self.forget(&paths);
         let label = format!("Trashing {}", plural(paths.len()));
         self.spawn(label, move || {
-            let errors = ops::trash(&paths).err().into_iter().collect();
-            TaskDone { summary: format!("Moved {} to Trash", plural(paths.len())), errors, select: None }
+            let (steps, errors) = ops::trash(&paths);
+            let n = steps.len();
+            let undoable: Vec<_> =
+                steps.into_iter().filter(|s| matches!(s, ops::Step::Trash { trashed: Some(_), .. })).collect();
+            let label = format!("trash {}", plural(undoable.len()));
+            TaskDone {
+                summary: format!("Moved {} to Trash", plural(n)),
+                errors,
+                select: None,
+                record: Some(Record::New(Op { label, steps: undoable })),
+            }
         });
     }
 
@@ -572,14 +599,21 @@ impl App {
         let label = format!("Deleting {}", plural(paths.len()));
         self.spawn(label, move || {
             let errors = ops::delete(&paths);
-            TaskDone { summary: format!("Deleted {}", plural(paths.len())), errors, select: None }
+            TaskDone {
+                summary: format!("Deleted {} permanently (no undo)", plural(paths.len())),
+                errors,
+                select: None,
+                record: None,
+            }
         });
     }
 
     /// `a`: create a file, or a folder if the name ends with `/`.
     pub fn create(&mut self, name: &str) {
         match ops::create(&self.cwd, name) {
-            Ok(path) => {
+            Ok((path, new_root)) => {
+                let label = format!("create {}", name.trim());
+                self.history.record(Op { label, steps: vec![ops::Step::Create { path: new_root, trashed: None }] });
                 self.reload();
                 self.select_path(&path);
                 self.message = Some(format!("Created {}", name.trim()));
@@ -593,6 +627,10 @@ impl App {
         let Some(old) = self.hovered().map(|e| e.path.clone()) else { return };
         match ops::rename(&old, new_name) {
             Ok(path) => {
+                if path != old {
+                    let label = format!("rename {} → {}", file_name(&old), file_name(&path));
+                    self.history.record(Op { label, steps: vec![ops::Step::Move { from: old.clone(), to: path.clone() }] });
+                }
                 if self.marks.remove(&old) {
                     self.marks.insert(path.clone());
                 }
@@ -610,6 +648,8 @@ impl App {
             Ok(plan) if plan.is_empty() => self.message = Some("Nothing renamed".into()),
             Ok(plan) => {
                 let report = ops::execute_bulk_rename(&plan);
+                let label = format!("rename {}", plural(report.done.len()));
+                self.history.record(Op { label, steps: report.steps.clone() });
                 self.clear_marks();
                 self.reload();
                 if let Some(first) = report.done.first() {
@@ -637,7 +677,7 @@ impl App {
         }
         self.clear_marks();
         self.spawn(format!("Renaming {} in {editor}", plural(old.len())), move || {
-            let fail = |e: String| TaskDone { summary: "Bulk rename".into(), errors: vec![e], select: None };
+            let fail = |e: String| TaskDone { summary: "Bulk rename".into(), errors: vec![e], select: None, record: None };
             // `sh -c` lets FM_EDITOR contain arguments, e.g. "kitty nvim".
             let status = Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
             let text = std::fs::read_to_string(&file);
@@ -655,10 +695,12 @@ impl App {
                 Err(e) => fail(e),
                 Ok(plan) => {
                     let r = ops::execute_bulk_rename(&plan);
+                    let label = format!("rename {}", plural(r.done.len()));
                     TaskDone {
                         summary: format!("Renamed {}", plural(r.done.len())),
                         select: r.done.first().cloned(),
                         errors: r.errors,
+                        record: Some(Record::New(Op { label, steps: r.steps })),
                     }
                 }
             }
@@ -687,7 +729,7 @@ impl App {
                 }
                 Ok(_) => Vec::new(),
             };
-            TaskDone { summary: format!("Ran: {desc}"), errors, select: None }
+            TaskDone { summary: format!("Ran: {desc}"), errors, select: None, record: None }
         });
     }
 
@@ -707,6 +749,82 @@ impl App {
             }
             Err(e) => self.error = Some(format!("cannot open {}: {e}", path.display())),
         }
+    }
+
+    /// `E`: extract the marked or hovered archives into the current folder.
+    pub fn extract(&mut self) {
+        let archives: Vec<PathBuf> = self
+            .targets()
+            .into_iter()
+            .filter(|p| !p.is_dir() && crate::archive::is_archive(&file_name(p)))
+            .collect();
+        if archives.is_empty() {
+            self.error = Some("not an archive (E extracts zip, tar, 7z, rar …)".into());
+            return;
+        }
+        let dir = self.cwd.clone();
+        self.clear_marks();
+        let label = match archives.as_slice() {
+            [one] => format!("Extracting {}", file_name(one)),
+            many => format!("Extracting {} archives", many.len()),
+        };
+        self.spawn(label, move || {
+            let mut steps = Vec::new();
+            let mut errors = Vec::new();
+            for a in &archives {
+                match crate::archive::extract(a, &dir) {
+                    Ok(path) => steps.push(ops::Step::Create { path, trashed: None }),
+                    Err(e) => errors.push(format!("{}: {e}", file_name(a))),
+                }
+            }
+            let select = steps.first().and_then(|s| match s {
+                ops::Step::Create { path, .. } => Some(path.clone()),
+                _ => None,
+            });
+            let what = match select.as_deref() {
+                Some(p) if steps.len() == 1 => file_name(p),
+                _ => plural(steps.len()),
+            };
+            TaskDone {
+                summary: format!("Extracted {what}"),
+                errors,
+                select,
+                record: Some(Record::New(Op { label: format!("extract {what}"), steps })),
+            }
+        });
+    }
+
+    /// `u`: undo the last file operation.
+    pub fn undo(&mut self) {
+        match self.history.pop_undo() {
+            Some(op) => self.replay(op, Direction::Undo),
+            None => self.message = Some("Nothing to undo".into()),
+        }
+    }
+
+    /// `<C-r>`: redo what was undone last.
+    pub fn redo(&mut self) {
+        match self.history.pop_redo() {
+            Some(op) => self.replay(op, Direction::Redo),
+            None => self.message = Some("Nothing to redo".into()),
+        }
+    }
+
+    fn replay(&mut self, op: Op, dir: Direction) {
+        let (verb, done) = match dir {
+            Direction::Undo => ("Undoing", "Undid"),
+            Direction::Redo => ("Redoing", "Redid"),
+        };
+        let label = op.label.clone();
+        self.spawn(format!("{verb} {label}"), move || {
+            let select = undo::focus(&op, dir);
+            let (op, errors) = undo::apply(op, dir);
+            let record = match dir {
+                Direction::Undo => Record::Undone(op),
+                Direction::Redo => Record::Redone(op),
+            };
+            TaskDone { summary: format!("{done}: {label}"), errors, select, record: Some(record) }
+        });
     }
 
     /// Drop deleted paths from marks and clipboard.
@@ -784,6 +902,7 @@ impl App {
                     summary: format!("{} failed", t.label),
                     errors: vec!["worker thread crashed".into()],
                     select: None,
+                    record: None,
                 });
                 false
             }
@@ -792,7 +911,13 @@ impl App {
             return false;
         }
         self.reload();
-        for done in finished {
+        for mut done in finished {
+            match done.record.take() {
+                Some(Record::New(op)) => self.history.record(op),
+                Some(Record::Undone(op)) => self.history.push_redo(op),
+                Some(Record::Redone(op)) => self.history.push_undo(op),
+                None => {}
+            }
             if let Some(p) = &done.select {
                 self.select_path(p);
             }
@@ -861,6 +986,10 @@ fn permissions(meta: &std::fs::Metadata, is_symlink: bool) -> String {
 #[cfg(not(unix))]
 fn permissions(meta: &std::fs::Metadata, _is_symlink: bool) -> String {
     if meta.permissions().readonly() { "read-only".into() } else { String::new() }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
 }
 
 fn plural(n: usize) -> String {

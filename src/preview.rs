@@ -42,6 +42,8 @@ pub enum Preview {
     Text { lines: Vec<Vec<Span>>, language: Option<String>, truncated: bool },
     Image { width: u32, height: u32, rgba: Vec<u8>, original: (u32, u32), source: &'static str },
     Hex(String),
+    /// Contents of a zip, tar, 7z … file.
+    Archive(crate::archive::Listing),
     Error(String),
 }
 
@@ -163,6 +165,13 @@ pub fn build(path: &Path, theme: &str) -> Preview {
         {
             Ok(img) => image_preview(img, "image"),
             Err(e) => Preview::Error(format!("cannot decode image: {e}")),
+        };
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    if crate::archive::is_archive(&name) {
+        return match crate::archive::list(path) {
+            Ok(listing) => Preview::Archive(listing),
+            Err(e) => Preview::Error(format!("cannot read archive: {e}")),
         };
     }
     if quicklook_supports(&ext) {

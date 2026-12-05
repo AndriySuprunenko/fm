@@ -169,10 +169,25 @@ fn move_path(src: &Path, dst: &Path, size: u64, progress: &Progress) -> io::Resu
     }
 }
 
+/// One undoable change to the filesystem (see `undo.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// `path` was moved to the Trash, where it is now `trashed` (unknown on
+    /// systems that don't say where, which makes the step not undoable).
+    Trash { path: PathBuf, trashed: Option<PathBuf> },
+    /// Moved or renamed.
+    Move { from: PathBuf, to: PathBuf },
+    /// A new file or folder (copy, create, extract). Undoing it moves it to
+    /// the Trash, at `trashed`.
+    Create { path: PathBuf, trashed: Option<PathBuf> },
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     /// Paths that now exist as a result of the operation.
     pub done: Vec<PathBuf>,
+    /// What changed, for undo.
+    pub steps: Vec<Step>,
     pub errors: Vec<String>,
     /// Stopped early by the user.
     pub cancelled: bool,
@@ -212,9 +227,12 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, prog
                 continue;
             }
             if exists(&dst) {
-                if let Err(e) = trash(&[dst.clone()]) {
-                    report.errors.push(format!("{}: {e}", display_name(&dst)));
-                    continue;
+                match trash_one(&dst) {
+                    Ok(trashed) => report.steps.push(Step::Trash { path: dst.clone(), trashed }),
+                    Err(e) => {
+                        report.errors.push(format!("{}: {e}", display_name(&dst)));
+                        continue;
+                    }
                 }
             }
             dst
@@ -231,7 +249,14 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, prog
             })
         };
         match result {
-            Ok(()) => report.done.push(dst),
+            Ok(()) => {
+                report.steps.push(if cut {
+                    Step::Move { from: src.clone(), to: dst.clone() }
+                } else {
+                    Step::Create { path: dst.clone(), trashed: None }
+                });
+                report.done.push(dst);
+            }
             Err(_) if progress.is_cancelled() => {
                 report.cancelled = true;
                 break;
@@ -242,17 +267,90 @@ pub fn paste(srcs: &[PathBuf], dest_dir: &Path, cut: bool, overwrite: bool, prog
     report
 }
 
-/// Move paths to the system trash.
-pub fn trash(paths: &[PathBuf]) -> Result<(), String> {
-    #[allow(unused_mut)]
-    let mut ctx = trash::TrashContext::default();
-    #[cfg(target_os = "macos")]
-    {
-        // NsFileManager: no Finder automation permission prompt, no sound.
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        ctx.set_delete_method(DeleteMethod::NsFileManager);
+/// Move paths to the system trash, one by one. Returns a step for each
+/// path trashed (with where it ended up, if the system says) and an error
+/// for each failure.
+pub fn trash(paths: &[PathBuf]) -> (Vec<Step>, Vec<String>) {
+    let mut steps = Vec::new();
+    let mut errors = Vec::new();
+    for p in paths {
+        match trash_one(p) {
+            Ok(trashed) => steps.push(Step::Trash { path: p.clone(), trashed }),
+            Err(e) => errors.push(format!("{}: {e}", display_name(p))),
+        }
     }
-    ctx.delete_all(paths).map_err(|e| e.to_string())
+    (steps, errors)
+}
+
+/// Trash one item; returns its new path inside the Trash when known.
+#[cfg(target_os = "macos")]
+pub fn trash_one(path: &Path) -> Result<Option<PathBuf>, String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let Some(s) = path.to_str() else {
+        // Not valid UTF-8: NSString can't hold it, use the trash crate.
+        return trash::delete(path).map(|()| None).map_err(|e| e.to_string());
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(s));
+    let mut resulting = None;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut resulting))
+        .map_err(|e| e.localizedDescription().to_string())?;
+    Ok(resulting.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn trash_one(path: &Path) -> Result<Option<PathBuf>, String> {
+    trash::delete(path).map(|()| None).map_err(|e| e.to_string())
+}
+
+/// Put an item back from the Trash (or anywhere) at `to`, which must be free.
+pub fn restore(from: &Path, to: &Path) -> io::Result<()> {
+    if exists(to) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", display_name(to))));
+    }
+    if !exists(from) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no longer in the Trash"));
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    move_path(from, to, 0, &Progress::default())
+}
+
+/// Move several items at once, safely even when names are swapped (a → b,
+/// b → a): everything is first renamed to a temporary name next to its
+/// source, then moved to its destination. Destinations must be free once
+/// the sources have left. Returns the pairs that moved, and errors.
+pub fn move_all(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut staged = Vec::new();
+    for (i, (src, dst)) in pairs.iter().enumerate() {
+        let tmp = src.with_file_name(format!(".fm-move-{}-{i}", std::process::id()));
+        match fs::rename(src, &tmp) {
+            Ok(()) => staged.push((tmp, src, dst)),
+            Err(e) => errors.push(format!("{}: {e}", display_name(src))),
+        }
+    }
+    let mut moved = Vec::new();
+    for (tmp, src, dst) in staged {
+        let case_only = src.parent() == dst.parent()
+            && display_name(src).to_lowercase() == display_name(dst).to_lowercase();
+        let result = if exists(dst) && !case_only {
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", display_name(dst))))
+        } else {
+            dst.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| move_path(&tmp, dst, 0, &Progress::default()))
+        };
+        match result {
+            Ok(()) => moved.push((src.clone(), dst.clone())),
+            Err(e) => {
+                errors.push(format!("{}: {e}", display_name(src)));
+                if fs::rename(&tmp, src).is_err() {
+                    errors.push(format!("{} was left as {}", display_name(src), tmp.display()));
+                }
+            }
+        }
+    }
+    (moved, errors)
 }
 
 /// Delete permanently. Returns one error string per failure.
@@ -269,8 +367,9 @@ fn invalid(msg: &str) -> io::Error {
 
 /// Create a file, or a folder if `name` ends with `/`. Nested names like
 /// `a/b/c.txt` create the missing parents. Returns the top-level item
-/// created inside `dir` (so the caller can put the cursor on it).
-pub fn create(dir: &Path, name: &str) -> io::Result<PathBuf> {
+/// inside `dir` (so the caller can put the cursor on it) and the outermost
+/// item that did not exist before (what undo removes).
+pub fn create(dir: &Path, name: &str) -> io::Result<(PathBuf, PathBuf)> {
     let name = name.trim();
     if name.is_empty() || name == "/" {
         return Err(invalid("empty name"));
@@ -282,6 +381,14 @@ pub fn create(dir: &Path, name: &str) -> io::Result<PathBuf> {
     if exists(&path) {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
     }
+    let rel = Path::new(name.trim_end_matches('/'));
+    let mut new_root = dir.to_path_buf();
+    for c in rel.components() {
+        new_root.push(c);
+        if !exists(&new_root) {
+            break;
+        }
+    }
     if name.ends_with('/') {
         fs::create_dir_all(&path)?;
     } else {
@@ -291,7 +398,7 @@ pub fn create(dir: &Path, name: &str) -> io::Result<PathBuf> {
         fs::File::create_new(&path)?;
     }
     let first = Path::new(name).components().next().expect("non-empty name");
-    Ok(dir.join(first))
+    Ok((dir.join(first), new_root))
 }
 
 /// Rename `path` within its folder. Refuses to clobber an existing item.
@@ -394,7 +501,10 @@ pub fn execute_bulk_rename(plan: &[(PathBuf, PathBuf)]) -> Report {
     }
     for (tmp, src, dst) in staged {
         match fs::rename(&tmp, dst) {
-            Ok(()) => report.done.push(dst.clone()),
+            Ok(()) => {
+                report.done.push(dst.clone());
+                report.steps.push(Step::Move { from: src.clone(), to: dst.clone() });
+            }
             Err(e) => {
                 report.errors.push(format!("{}: {e}", display_name(src)));
                 if fs::rename(&tmp, src).is_err() {
@@ -521,12 +631,14 @@ mod tests {
     #[test]
     fn create_and_rename() {
         let t = TempDir::new("create");
-        assert_eq!(create(&t.0, "new.txt").unwrap(), t.0.join("new.txt"));
+        assert_eq!(create(&t.0, "new.txt").unwrap(), (t.0.join("new.txt"), t.0.join("new.txt")));
         assert!(t.0.join("new.txt").is_file());
-        assert_eq!(create(&t.0, "folder/").unwrap(), t.0.join("folder"));
+        assert_eq!(create(&t.0, "folder/").unwrap().0, t.0.join("folder"));
         assert!(t.0.join("folder").is_dir());
-        assert_eq!(create(&t.0, "a/b/c.txt").unwrap(), t.0.join("a"));
+        assert_eq!(create(&t.0, "a/b/c.txt").unwrap(), (t.0.join("a"), t.0.join("a")));
         assert!(t.0.join("a/b/c.txt").is_file());
+        // "a" already existed, so undo must only remove the new "d".
+        assert_eq!(create(&t.0, "a/d/e.txt").unwrap(), (t.0.join("a"), t.0.join("a/d")));
         assert!(create(&t.0, "new.txt").is_err());
         assert!(create(&t.0, "../escape").is_err());
 

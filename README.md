@@ -20,6 +20,10 @@ not a terminal app. You never need the mouse, but it still works.
   Trash, permanent delete with a confirmation, create, and rename. Copies and
   moves run in the background with a progress bar, speed and time left, and
   `Ctrl-c` cancels them without leaving half-copied files behind.
+- **Undo and redo (`u` / `Ctrl-r`):** trash, move, rename, bulk rename, copy,
+  create and extract can all be undone. Trashed files come back from the
+  Trash; nothing is ever deleted permanently by undo. Only `D` (permanent
+  delete) can't be undone.
 - **Bulk rename:** mark several files and press `r` to edit all their names
   as text, either in the built-in editor or in your own editor
   (`general.editor` in the config).
@@ -32,6 +36,10 @@ not a terminal app. You never need the mouse, but it still works.
 - **Looks:** an ink-blue dark theme, a light theme and the original grey
   "classic" one, with rounded rows, colored icons by file type, and free disk
   space in the status bar.
+- **Big preview (`Space`):** the preview fills most of the window; `j` / `k`
+  go through the files while it stays open.
+- **Archives:** zip, tar (gz, bz2, xz, zst), 7z, rar and more show their
+  contents as a tree in the preview; `E` extracts them next to the archive.
 - **Fuzzy find (`z`):** fuzzy-search every file below the current folder,
   respecting `.gitignore`. Results appear while the search is still running.
 - **Bookmarks:** `m a` remembers the folder and the hovered file under the
@@ -103,12 +111,15 @@ Press `?` inside fm to see the full list, including your own changes.
 | `Ctrl-d` `Ctrl-u` / `Ctrl-f` `Ctrl-b` | half page / page down, up |
 | `H` `L` | back / forward in history |
 | `gh` `gd` `gD` `g/` | go to Home, Downloads, Desktop, `/` |
-| `Space` / `v` / `Ctrl-a` | mark / visual mode / mark all |
+| `Space` | big preview over the window (`j` `k` next file, `Space` / `Esc` close) |
+| `Tab` / `v` / `Ctrl-a` | mark / visual mode / mark all |
 | `y` `x` `p` `P` | yank, cut, paste, paste and overwrite |
 | `Y` / `X` | cancel yank / cut |
 | `d` / `D` | move to Trash / delete permanently |
 | `a` | create (end the name with `/` for a folder) |
 | `r` | rename (with marked files: bulk rename) |
+| `u` / `Ctrl-r` | undo / redo trash, move, rename, copy, create, extract |
+| `E` | extract the archive(s) here |
 | `J` `K` | scroll the preview |
 | `t` `gt` `gT` `]` `[` `Ctrl-w` | new, next, previous, close tab |
 | `/` `n` `N` | search in folder, next / previous match |
@@ -122,7 +133,8 @@ Press `?` inside fm to see the full list, including your own changes.
 | `?` / `q` | help / quit |
 
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
-`:delmarks a b` (or `:delmarks!`), `:config` (opens the config file),
+`:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
+`:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
 The mouse works too: click to select, double-click to open, click a path

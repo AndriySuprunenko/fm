@@ -1,4 +1,5 @@
 mod app;
+mod archive;
 mod bookmarks;
 mod config;
 mod finder;
@@ -10,6 +11,7 @@ mod line;
 mod ops;
 mod preview;
 mod style;
+mod undo;
 
 use std::path::PathBuf;
 

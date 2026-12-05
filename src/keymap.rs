@@ -30,6 +30,8 @@ pub enum Mode {
     Finder,
     /// Waiting for a bookmark key after `m` (set) or `'` (go).
     Mark { set: bool },
+    /// The big preview over the window (`<Space>`).
+    QuickLook,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,7 @@ impl Mode {
             Mode::Finder => "FIND",
             Mode::Mark { set: true } => "SET MARK",
             Mode::Mark { set: false } => "GO TO MARK",
+            Mode::QuickLook => "PREVIEW",
         }
     }
 
@@ -111,6 +114,10 @@ pub enum Action {
     SetMark,
     GoToMark,
     CancelTasks,
+    Undo,
+    Redo,
+    QuickLook,
+    Extract,
     /// A `[[run]]` shell command from the config, by index.
     Run(usize),
 }
@@ -142,7 +149,8 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding { name: "go_downloads", keys: &["gd"], action: Action::GoDownloads, desc: "go to Downloads" },
     DefaultBinding { name: "go_desktop", keys: &["gD"], action: Action::GoDesktop, desc: "go to Desktop" },
     DefaultBinding { name: "go_root", keys: &["g/"], action: Action::GoRoot, desc: "go to /" },
-    DefaultBinding { name: "toggle_mark", keys: &["<Space>"], action: Action::ToggleMark, desc: "mark / unmark, move down" },
+    DefaultBinding { name: "toggle_mark", keys: &["<Tab>"], action: Action::ToggleMark, desc: "mark / unmark, move down" },
+    DefaultBinding { name: "quick_look", keys: &["<Space>"], action: Action::QuickLook, desc: "big preview (Space / Esc closes, j k next)" },
     DefaultBinding { name: "visual_mode", keys: &["v"], action: Action::VisualMode, desc: "visual mode (v again keeps range)" },
     DefaultBinding { name: "select_all", keys: &["<C-a>"], action: Action::SelectAll, desc: "mark all" },
     DefaultBinding { name: "escape", keys: &["<Esc>"], action: Action::Escape, desc: "cancel / clear marks" },
@@ -154,6 +162,9 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     DefaultBinding { name: "trash", keys: &["d"], action: Action::Trash, desc: "move to Trash" },
     DefaultBinding { name: "delete", keys: &["D"], action: Action::Delete, desc: "delete permanently" },
     DefaultBinding { name: "create", keys: &["a"], action: Action::Create, desc: "create (end with / for folder)" },
+    DefaultBinding { name: "undo", keys: &["u"], action: Action::Undo, desc: "undo trash, move, rename, copy, create" },
+    DefaultBinding { name: "redo", keys: &["<C-r>"], action: Action::Redo, desc: "redo" },
+    DefaultBinding { name: "extract", keys: &["E"], action: Action::Extract, desc: "extract archive(s) here" },
     DefaultBinding { name: "rename", keys: &["r"], action: Action::Rename, desc: "rename (marked files: bulk rename)" },
     DefaultBinding { name: "preview_down", keys: &["J"], action: Action::PreviewDown, desc: "scroll preview down" },
     DefaultBinding { name: "preview_up", keys: &["K"], action: Action::PreviewUp, desc: "scroll preview up" },
