@@ -2989,7 +2989,7 @@ fn list_header(ui: &mut Ui, colors: &Colors, sort: crate::fs::Sort) -> Option<cr
     for (by, label, x, align, xs) in cols {
         let area = egui::Rect::from_x_y_ranges(xs, rect.y_range());
         let resp = ui
-            .interact(area, ui.id().with(("list_header", label)), Sense::click())
+            .interact(area, ui.scope_id().with(("list_header", label)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let active = sort.by == by;
         let color = if active || resp.hovered() {
