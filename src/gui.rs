@@ -150,9 +150,9 @@ impl View {
 const TILE_W: f32 = 112.0;
 const TILE_H: f32 = 112.0;
 /// List view columns, from the right edge: kind, size, modified.
-const LIST_KIND_W: f32 = 150.0;
-const LIST_SIZE_W: f32 = 80.0;
-const LIST_DATE_W: f32 = 140.0;
+const LIST_KIND_W: f32 = 180.0;
+const LIST_SIZE_W: f32 = 90.0;
+const LIST_DATE_W: f32 = 170.0;
 
 /// Something the user clicked; applied after drawing so we don't mutate
 /// the entry lists while iterating over them.
@@ -163,6 +163,7 @@ enum Click {
     Cd(PathBuf),
     Tab(usize),
     View(View),
+    Sort(crate::fs::SortBy),
 }
 
 /// State of the built-in bulk-rename editor.
@@ -622,6 +623,8 @@ impl Gui {
             Action::Redo => (0..n).for_each(|_| app.redo()),
             Action::Extract => app.extract(),
             Action::CycleView => {} // handled above
+            Action::Sort(by) => app.sort_by(by),
+            Action::SortReverse => app.sort_by(app.sort.by),
             Action::QuickLook => {
                 if app.hovered().is_some() {
                     self.mode = Mode::QuickLook;
@@ -1233,6 +1236,16 @@ impl Gui {
                 });
             }
             "extract" => self.app.extract(),
+            "sort" => match arg {
+                "reverse" | "rev" | "r" => self.app.sort_by(self.app.sort.by),
+                _ => match crate::fs::SortBy::named(arg) {
+                    Some(by) => self.app.sort_by(by),
+                    None => {
+                        self.app.error =
+                            Some("usage: :sort name | modified | size | kind | reverse".into())
+                    }
+                },
+            },
             "view" => match View::named(arg) {
                 Some(v) => self.set_view(v),
                 None if arg.is_empty() => self.set_view(self.view.next()),
@@ -1278,6 +1291,7 @@ impl Gui {
             Click::Cd(p) => self.app.cd(p),
             Click::Tab(i) => self.app.switch_tab(i),
             Click::View(v) => self.set_view(v),
+            Click::Sort(by) => self.app.sort_by(by),
         }
         if matches!(self.mode, Mode::Visual { .. }) {
             self.mode = Mode::Normal;
@@ -1522,6 +1536,7 @@ impl Gui {
                 .and_then(|(set, cut)| set.contains(e.path.as_path()).then_some(*cut)),
             indent: 0.0,
             list: false,
+            stripe: false,
         };
         let mut click = None;
         if self.view == View::Grid {
@@ -1571,7 +1586,9 @@ impl Gui {
         }
         let list = self.view == View::List;
         if list {
-            list_header(ui, &self.colors);
+            if let Some(by) = list_header(ui, &self.colors, app.sort) {
+                click = Some(Click::Sort(by));
+            }
         }
         ScrollArea::vertical()
             .id_salt("current")
@@ -1580,6 +1597,7 @@ impl Gui {
                 for (i, e) in app.entries.iter().enumerate() {
                     let style = RowStyle {
                         list,
+                        stripe: list && i % 2 == 1,
                         ..style_of(i, e)
                     };
                     let resp = entry_row(ui, e, style, &self.colors);
@@ -2245,6 +2263,7 @@ impl Gui {
                             (":cd <path>", "change folder (~ and relative paths work)"),
                             (":<N>", "go to line N"),
                             (":hidden", "toggle hidden files"),
+                            (":sort name|modified|size|kind|reverse", "sort the folder"),
                             (":view [columns|list|grid]", "how files are shown"),
                             (":tabnew [path]", "open a tab (here or at path)"),
                             (":tabclose", "close tab"),
@@ -2478,51 +2497,93 @@ struct RowStyle {
     indent: f32,
     /// List view: date, size and kind columns on the right.
     list: bool,
+    /// List view: every other row is shaded.
+    stripe: bool,
 }
 
-/// Column titles above the list view, lined up with `entry_row`.
-fn list_header(ui: &mut Ui, colors: &Colors) {
-    let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+/// Column titles above the list view, lined up with `entry_row`. Click
+/// one to sort by it (again to reverse); the current order has an arrow.
+fn list_header(ui: &mut Ui, colors: &Colors, sort: crate::fs::Sort) -> Option<crate::fs::SortBy> {
+    use crate::fs::SortBy;
+    let (full, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::hover());
     let rect = full.shrink2(egui::vec2(4.0, 0.0));
-    let p = &colors.palette;
-    let painter = ui.painter();
-    let font = FontId::proportional(12.0);
-    let y = rect.center().y;
+    let p = colors.palette;
+    let font = FontId::proportional(12.5);
     let right = rect.right() - 10.0;
     let cols_left = right - LIST_KIND_W - LIST_SIZE_W - LIST_DATE_W;
-    painter.text(
-        egui::pos2(rect.left() + 34.0, y),
-        Align2::LEFT_CENTER,
-        "Name",
-        font.clone(),
-        p.weak,
-    );
-    painter.text(
-        egui::pos2(cols_left, y),
-        Align2::LEFT_CENTER,
-        "Modified",
-        font.clone(),
-        p.weak,
-    );
-    painter.text(
-        egui::pos2(cols_left + LIST_DATE_W + LIST_SIZE_W - 16.0, y),
-        Align2::RIGHT_CENTER,
-        "Size",
-        font.clone(),
-        p.weak,
-    );
-    painter.text(
-        egui::pos2(right - LIST_KIND_W, y),
-        Align2::LEFT_CENTER,
-        "Kind",
-        font,
-        p.weak,
-    );
-    painter.hline(
+    let size_x = cols_left + LIST_DATE_W + LIST_SIZE_W - 16.0;
+    let mut picked = None;
+    // (column, label, text x, anchor, clickable x range)
+    let cols = [
+        (
+            SortBy::Name,
+            "Name",
+            rect.left() + 34.0,
+            Align2::LEFT_CENTER,
+            rect.left()..=cols_left - 8.0,
+        ),
+        (
+            SortBy::Modified,
+            "Modified",
+            cols_left,
+            Align2::LEFT_CENTER,
+            cols_left - 8.0..=size_x - 60.0,
+        ),
+        (
+            SortBy::Size,
+            "Size",
+            size_x,
+            Align2::RIGHT_CENTER,
+            size_x - 60.0..=size_x + 8.0,
+        ),
+        (
+            SortBy::Kind,
+            "Kind",
+            right - LIST_KIND_W,
+            Align2::LEFT_CENTER,
+            size_x + 8.0..=right,
+        ),
+    ];
+    for (by, label, x, align, xs) in cols {
+        let area = egui::Rect::from_x_y_ranges(xs, rect.y_range());
+        let resp = ui
+            .interact(
+                area,
+                egui::Id::unique(("list_header", label)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let active = sort.by == by;
+        let color = if active || resp.hovered() {
+            p.text
+        } else {
+            p.weak
+        };
+        let text = if active {
+            // The arrow shows the order on screen: ↑ = A→Z, oldest or smallest first.
+            let natural_up = matches!(by, SortBy::Name | SortBy::Kind);
+            let up = natural_up != sort.reverse;
+            format!("{label} {}", if up { "↑" } else { "↓" })
+        } else {
+            label.to_string()
+        };
+        ui.painter().text(
+            egui::pos2(x, rect.center().y),
+            align,
+            text,
+            font.clone(),
+            color,
+        );
+        if resp.clicked() {
+            picked = Some(by);
+        }
+    }
+    ui.painter().hline(
         full.x_range(),
         full.bottom() - 0.5,
         egui::Stroke::new(1.0, p.border),
     );
+    picked
 }
 
 /// One tile of the grid view: a thumbnail (or a big icon) with the name
@@ -2701,6 +2762,8 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         painter.rect_filled(rect, radius, colors.mark.gamma_multiply(0.16));
     } else if resp.hovered() {
         painter.rect_filled(rect, radius, p.hover);
+    } else if style.stripe {
+        painter.rect_filled(rect, radius, p.surface.gamma_multiply(0.55));
     }
     let bar_color = if style.marked {
         Some(colors.mark)
@@ -2913,17 +2976,23 @@ impl eframe::App for Gui {
                 .frame(frame(p.side, 4, 6))
                 .show(ui, |ui| clicks.extend(self.parent_pane(ui)))
         });
-        let right = egui::Panel::right("preview")
-            .resizable(true)
-            .default_size(width * right_frac)
-            .frame(frame(p.side, 12, 10))
-            .show(ui, |ui| clicks.extend(self.preview_pane(ui)));
+        // The list is a full-width table: no side panes (Space still
+        // opens the big preview).
+        let right = (self.view != View::List).then(|| {
+            egui::Panel::right("preview")
+                .resizable(true)
+                .default_size(width * right_frac)
+                .frame(frame(p.side, 12, 10))
+                .show(ui, |ui| clicks.extend(self.preview_pane(ui)))
+        });
         // Remember widths the user drags to, as proportions.
         if !resized && width > 0.0 {
             if let Some(left) = &left {
                 self.pane_frac[0] = left.response.rect.width() / width;
             }
-            self.pane_frac[1] = right.response.rect.width() / width;
+            if let Some(right) = &right {
+                self.pane_frac[1] = right.response.rect.width() / width;
+            }
         }
         let mut rows = self.page_rows;
         egui::CentralPanel::default()

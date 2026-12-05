@@ -54,6 +54,70 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// What folders are sorted by. Folders always come before files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortBy {
+    #[default]
+    Name,
+    /// Newest first.
+    Modified,
+    /// Largest first.
+    Size,
+    /// By kind ("PNG image", "Rust source"…), then name.
+    Kind,
+}
+
+impl SortBy {
+    pub const ALL: [SortBy; 4] = [SortBy::Name, SortBy::Modified, SortBy::Size, SortBy::Kind];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SortBy::Name => "name",
+            SortBy::Modified => "modified",
+            SortBy::Size => "size",
+            SortBy::Kind => "kind",
+        }
+    }
+
+    pub fn named(s: &str) -> Option<SortBy> {
+        SortBy::ALL
+            .into_iter()
+            .find(|b| b.name() == s || (s.len() == 1 && b.name().starts_with(s)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sort {
+    pub by: SortBy,
+    /// The other way round from the natural order.
+    pub reverse: bool,
+}
+
+/// Sort a listing; folders first, ties broken by name.
+pub fn sort(entries: &mut [Entry], sort: Sort) {
+    if sort == Sort::default() {
+        return; // read_dir already sorts by name
+    }
+    let kind = |e: &Entry| crate::style::Kind::of(&e.name, e.is_dir).describe(&e.name);
+    entries.sort_by(|a, b| {
+        let by = match sort.by {
+            SortBy::Name => std::cmp::Ordering::Equal,
+            SortBy::Modified => b.modified.cmp(&a.modified),
+            SortBy::Size => b.size.cmp(&a.size),
+            SortBy::Kind => kind(a).cmp(&kind(b)),
+        };
+        let name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        let order = if sort.by == SortBy::Name {
+            name()
+        } else {
+            by.then_with(name)
+        };
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then(if sort.reverse { order.reverse() } else { order })
+    });
+}
+
 /// Human-readable file size, e.g. "4.2K", "1.0M".
 pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
@@ -67,5 +131,67 @@ pub fn human_size(bytes: u64) -> String {
         format!("{bytes}B")
     } else {
         format!("{size:.1}{}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(name: &str, dir: bool, size: u64, secs: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            path: PathBuf::from(name),
+            is_dir: dir,
+            is_symlink: false,
+            size,
+            modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+        }
+    }
+
+    fn names(v: &[Entry]) -> Vec<&str> {
+        v.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn sorts_with_folders_first() {
+        let mut v = vec![
+            e("b.txt", false, 5, 1),
+            e("z", true, 0, 9),
+            e("a.png", false, 50, 3),
+            e("c", true, 0, 2),
+        ];
+        sort(
+            &mut v,
+            Sort {
+                by: SortBy::Size,
+                reverse: false,
+            },
+        );
+        assert_eq!(names(&v), ["c", "z", "a.png", "b.txt"]);
+        sort(
+            &mut v,
+            Sort {
+                by: SortBy::Modified,
+                reverse: false,
+            },
+        );
+        assert_eq!(names(&v), ["z", "c", "a.png", "b.txt"]);
+        sort(
+            &mut v,
+            Sort {
+                by: SortBy::Name,
+                reverse: true,
+            },
+        );
+        assert_eq!(names(&v), ["z", "c", "b.txt", "a.png"]);
+        sort(
+            &mut v,
+            Sort {
+                by: SortBy::Kind,
+                reverse: false,
+            },
+        );
+        assert_eq!(names(&v), ["c", "z", "a.png", "b.txt"]);
     }
 }

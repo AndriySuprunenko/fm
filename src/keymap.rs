@@ -127,6 +127,9 @@ pub enum Action {
     Extract,
     /// Columns → list → grid → columns.
     CycleView,
+    /// Sort by this (again: reverse).
+    Sort(crate::fs::SortBy),
+    SortReverse,
     /// A `[[run]]` shell command from the config, by index.
     Run(usize),
 }
@@ -434,6 +437,36 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &["\\"],
         action: Action::CycleView,
         desc: "switch view: columns, list, grid",
+    },
+    DefaultBinding {
+        name: "sort_name",
+        keys: &["on"],
+        action: Action::Sort(crate::fs::SortBy::Name),
+        desc: "sort by name (again: reverse)",
+    },
+    DefaultBinding {
+        name: "sort_modified",
+        keys: &["om"],
+        action: Action::Sort(crate::fs::SortBy::Modified),
+        desc: "sort by date, newest first",
+    },
+    DefaultBinding {
+        name: "sort_size",
+        keys: &["os"],
+        action: Action::Sort(crate::fs::SortBy::Size),
+        desc: "sort by size, largest first",
+    },
+    DefaultBinding {
+        name: "sort_kind",
+        keys: &["ok"],
+        action: Action::Sort(crate::fs::SortBy::Kind),
+        desc: "sort by kind",
+    },
+    DefaultBinding {
+        name: "sort_reverse",
+        keys: &["or"],
+        action: Action::SortReverse,
+        desc: "reverse the sort order",
     },
     DefaultBinding {
         name: "toggle_hidden",

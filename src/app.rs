@@ -99,6 +99,8 @@ pub struct App {
     /// Preview id a high-resolution image was last asked for.
     large_requested: u64,
     pub show_hidden: bool,
+    /// How folders are sorted (all of them, in every tab).
+    pub sort: fs::Sort,
     pub error: Option<String>,
     /// Non-error feedback such as "Yanked 3 items".
     pub message: Option<String>,
@@ -139,6 +141,7 @@ impl App {
             large_preview: None,
             large_requested: u64::MAX,
             show_hidden: false,
+            sort: fs::Sort::default(),
             error: None,
             message: None,
             clipboard: None,
@@ -167,7 +170,10 @@ impl App {
     pub fn reload(&mut self) {
         let keep = self.hovered().map(|e| e.path.clone());
         match fs::read_dir(&self.cwd, self.show_hidden) {
-            Ok(entries) => self.entries = entries,
+            Ok(mut entries) => {
+                fs::sort(&mut entries, self.sort);
+                self.entries = entries;
+            }
             Err(e) => {
                 self.entries.clear();
                 self.error = Some(format!("{}: {e}", self.cwd.display()));
@@ -181,7 +187,8 @@ impl App {
         self.parent_entries.clear();
         self.parent_cursor = 0;
         if let Some(parent) = self.cwd.parent() {
-            if let Ok(entries) = fs::read_dir(parent, self.show_hidden) {
+            if let Ok(mut entries) = fs::read_dir(parent, self.show_hidden) {
+                fs::sort(&mut entries, self.sort);
                 self.parent_cursor = entries.iter().position(|e| e.path == self.cwd).unwrap_or(0);
                 self.parent_entries = entries;
             }
@@ -203,7 +210,10 @@ impl App {
         self.info = Some(info);
         if is_dir {
             self.preview = Arc::new(match fs::read_dir(&path, self.show_hidden) {
-                Ok(entries) => Preview::Dir(entries),
+                Ok(mut entries) => {
+                    fs::sort(&mut entries, self.sort);
+                    Preview::Dir(entries)
+                }
                 Err(err) => Preview::Error(err.to_string()),
             });
             return;
@@ -510,6 +520,21 @@ impl App {
                     name.to_lowercase().contains(&q)
                 }
             })
+    }
+
+    /// Sort by `by`; asking for the current order again reverses it.
+    pub fn sort_by(&mut self, by: fs::SortBy) {
+        self.sort = if self.sort.by == by {
+            fs::Sort {
+                by,
+                reverse: !self.sort.reverse,
+            }
+        } else {
+            fs::Sort { by, reverse: false }
+        };
+        self.reload();
+        let dir = if self.sort.reverse { ", reversed" } else { "" };
+        self.message = Some(format!("Sorted by {}{dir}", by.name()));
     }
 
     pub fn toggle_hidden(&mut self) {
