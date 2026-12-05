@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 - `q` now closes just the window instead of hiding the app, so AeroSpace (and other tiling managers) no longer jump to another workspace, and fm's window doesn't come back by itself when you switch workspaces. The Dock icon, Spotlight or `open -a fm` bring it back.
 
