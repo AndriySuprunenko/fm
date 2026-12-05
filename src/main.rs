@@ -46,7 +46,8 @@ fn main() -> Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("fm")
         .with_inner_size([1100.0, 700.0])
-        .with_min_inner_size([500.0, 300.0]);
+        .with_min_inner_size([500.0, 300.0])
+        .with_icon(app_icon(as_app));
     viewport = match cfg.general.decorations() {
         // Like Ghostty: keep the traffic lights, but let fm paint the title
         // bar in its own background color instead of the system gray.
@@ -75,6 +76,17 @@ fn main() -> Result<()> {
         Box::new(move |cc| Ok(Box::new(Gui::new(App::new(start), cc.egui_ctx.clone())))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// The Dock icon. Without one, eframe swaps in its own egui logo once the
+/// window opens. Inside `fm.app` an empty icon makes eframe leave the
+/// bundle's `.icns` alone; a bare binary (`cargo run`, `cargo install`)
+/// gets fm's icon from `assets/icon.png`.
+fn app_icon(as_app: bool) -> egui::IconData {
+    if as_app {
+        return egui::IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
 }
 
 /// Running from inside `fm.app` (Finder, Dock, Spotlight, `open -a fm`)?
