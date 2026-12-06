@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - Syntax highlighting for many more file types: TOML, INI, `.conf`, `.env`, plists, lock files, dotfiles such as `.zshrc`, nginx, Terraform, GraphQL, Svelte, Vue, Zig, Nix and more (bat's syntax collection).
 - The preview pane no longer shrinks to a sliver in an empty folder.
