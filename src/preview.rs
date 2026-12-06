@@ -342,10 +342,51 @@ fn syntax_assets() -> &'static (SyntaxSet, ThemeSet) {
     static ASSETS: OnceLock<(SyntaxSet, ThemeSet)> = OnceLock::new();
     ASSETS.get_or_init(|| {
         (
-            SyntaxSet::load_defaults_newlines(),
+            // syntect's own set lacks TOML, INI, .conf and more; bat's has
+            // them (and everything syntect has).
+            two_face::syntax::extra_newlines(),
             ThemeSet::load_defaults(),
         )
     })
+}
+
+/// The syntax to highlight a file with: by extension, then by file name
+/// (Makefile, .zshrc), then by its first line (`#!/bin/sh`).
+fn syntax_for<'a>(
+    syntaxes: &'a SyntaxSet,
+    path: &Path,
+    name: &str,
+    lines: &[&str],
+) -> Option<&'a syntect::parsing::SyntaxReference> {
+    let ext = extension(path);
+    let by = |n: &str| syntaxes.find_syntax_by_name(n);
+    let looks_like = |needle: &str| lines.iter().take(200).any(|l| l.contains(needle));
+    let special = match ext.as_str() {
+        // ".conf" is every program's own format. bat's list says nginx;
+        // only nginx-style files (blocks in braces) get it, the rest
+        // (kitty.conf, sshd.conf …) read best as INI: comments, keys,
+        // [sections].
+        "conf" | "cnf" if looks_like("{") => by("nginx"),
+        "conf" | "cnf" | "service" | "socket" | "timer" | "mount" | "editorconfig" => by("INI"),
+        "plist" | "xib" | "storyboard" | "csproj" => by("XML"),
+        "jsonc" | "json5" | "webmanifest" => by("JSON"),
+        "lock"
+            if lines
+                .first()
+                .is_some_and(|l| l.starts_with('#') || l.starts_with('[')) =>
+        {
+            by("TOML") // Cargo.lock, poetry.lock, uv.lock
+        }
+        "lock" => by("YAML"), // yarn.lock and friends
+        _ => None,
+    };
+    let dotfile = name.strip_prefix('.').filter(|_| ext.is_empty());
+    special
+        .or_else(|| syntaxes.find_syntax_by_extension(&ext))
+        .or_else(|| syntaxes.find_syntax_by_extension(name)) // Makefile, Dockerfile, ...
+        .or_else(|| dotfile.and_then(|d| syntaxes.find_syntax_by_extension(d))) // .zshrc
+        .or_else(|| syntaxes.find_syntax_by_first_line(lines.first().copied().unwrap_or("")))
+        .filter(|s| s.name != "Plain Text")
 }
 
 /// Cut a line to `MAX_LINE_CHARS` (minified files can have huge lines).
@@ -372,11 +413,7 @@ fn text_preview(path: &Path, text: &str, mut truncated: bool, theme: &str) -> Pr
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let syntax = syntaxes
-        .find_syntax_by_extension(&extension(path))
-        .or_else(|| syntaxes.find_syntax_by_extension(&name)) // Makefile, Dockerfile, ...
-        .or_else(|| syntaxes.find_syntax_by_first_line(lines.first().copied().unwrap_or("")))
-        .filter(|s| s.name != "Plain Text");
+    let syntax = syntax_for(syntaxes, path, &name, &lines);
 
     let plain = |lines: &[&str]| -> Vec<Vec<Span>> {
         lines
@@ -504,6 +541,26 @@ fn quicklook(path: &Path, max_side: u32) -> Option<Preview> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_files_are_highlighted() {
+        let (s, _) = syntax_assets();
+        let pick = |file: &str, text: &str| {
+            let lines: Vec<&str> = text.lines().collect();
+            let path = Path::new(file);
+            let name = path.file_name().unwrap().to_string_lossy();
+            syntax_for(s, path, &name, &lines).map_or("-".to_string(), |x| x.name.clone())
+        };
+        assert_eq!(pick("/a/config.toml", "a = 1"), "TOML");
+        assert_eq!(pick("/a/kitty.conf", "font_size 13"), "INI");
+        assert_eq!(pick("/a/site.conf", "server {\n}"), "nginx");
+        assert_eq!(pick("/a/setup.cfg", "[x]"), "INI");
+        assert_eq!(pick("/a/.env", "A=1"), "DotENV");
+        assert_eq!(pick("/a/Cargo.lock", "# This file"), "TOML");
+        assert_eq!(pick("/a/Info.plist", "<?xml"), "XML");
+        assert_eq!(pick("/a/.zshrc", "export A=1"), "Bourne Again Shell (bash)");
+        assert_eq!(pick("/a/Makefile", "all:"), "Makefile");
+    }
 
     #[test]
     fn hex_dump_layout() {
