@@ -2256,6 +2256,19 @@ impl Gui {
                         }
                         _ => None,
                     };
+                    let name_left = icon.right() + 8.0;
+                    let name_font = FontId::proportional(13.0);
+                    let name_w = ui
+                        .painter()
+                        .layout_no_wrap(place.name.clone(), name_font.clone(), text_color)
+                        .size()
+                        .x;
+                    // In a narrow sidebar the name comes first: free space
+                    // is dropped rather than drawn over the name.
+                    let detail = detail.filter(|d| {
+                        place.key.is_some()
+                            || name_left + name_w + 6.0 + d.len() as f32 * 6.5 <= right
+                    });
                     if let Some(d) = detail {
                         let g = ui.painter().layout_no_wrap(
                             d,
@@ -2271,21 +2284,17 @@ impl Gui {
                         right = pos.x - 6.0;
                         ui.painter().galley(pos, g, p.weak);
                     }
-                    let name_left = icon.right() + 8.0;
-                    let g = ui.painter().layout(
+                    // One line, cut with "…" when it doesn't fit.
+                    let mut job = egui::text::LayoutJob::simple_singleline(
                         place.name.clone(),
-                        FontId::proportional(13.0),
+                        name_font,
                         text_color,
-                        (right - name_left).max(10.0),
                     );
-                    // One line only: long names are cut by the clip rect.
-                    let pos = egui::pos2(name_left, rect.center().y - 8.0);
-                    ui.painter()
-                        .with_clip_rect(egui::Rect::from_min_max(
-                            egui::pos2(name_left, rect.top()),
-                            egui::pos2(right, rect.bottom()),
-                        ))
-                        .galley(pos, g, text_color);
+                    job.wrap =
+                        egui::text::TextWrapping::truncate_at_width((right - name_left).max(10.0));
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    let pos = egui::pos2(name_left, rect.center().y - g.size().y / 2.0);
+                    ui.painter().galley(pos, g, text_color);
                     if selected && focused && self.scroll_to_cursor {
                         resp.scroll_to_me(None);
                     }

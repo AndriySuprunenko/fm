@@ -9,7 +9,7 @@ not a terminal app. You never need the mouse, but it still works.
 
 📖 **Documentation: [the wiki](https://github.com/AndriySuprunenko/fm/wiki)**
 
-![fm: parent folder, current folder with Modified / Size / Kind columns, and a syntax-highlighted preview](docs/screenshots/main.png)
+![fm: the Places sidebar, the current folder with Modified / Size / Kind columns, and a syntax-highlighted preview](docs/screenshots/main.png)
 
 ## Features
 
