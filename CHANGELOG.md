@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
 - **Drag files out** to other apps (macOS): drag files out of fm's window and drop them on Finder, the Desktop, Mail, a browser's upload box or an editor. The other app gets copies.
 
