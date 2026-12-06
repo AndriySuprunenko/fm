@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The preview pane no longer shrinks to a sliver in an empty folder.
+- Long place names in the sidebar end in "…" instead of running into the free space.
+
 ## 0.3.0
 
 - **Split view**: two folders side by side, a third choice in the view switcher (`\`, `:view split`). `w` or a click moves to the other side; `C` / `M` copy or move the marked (or hovered) files there, with progress and undo.

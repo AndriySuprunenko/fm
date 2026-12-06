@@ -4076,6 +4076,9 @@ impl eframe::App for Gui {
                 .default_size(default)
                 .frame(frame(p.side, 4, 6))
                 .show(ui, |ui| {
+                    // egui keeps a panel only as wide as what's drawn in
+                    // it; claim the whole width so it never shrinks.
+                    ui.set_min_width(ui.available_width());
                     if self.left_places {
                         clicks.extend(self.places_pane(ui));
                     } else {
@@ -4088,7 +4091,12 @@ impl eframe::App for Gui {
                 .resizable(true)
                 .default_size(width * right_frac)
                 .frame(frame(p.side, 12, 10))
-                .show(ui, |ui| clicks.extend(self.preview_pane(ui)))
+                .show(ui, |ui| {
+                    // An empty folder has nothing to preview; keep the
+                    // pane its width anyway.
+                    ui.set_min_width(ui.available_width());
+                    clicks.extend(self.preview_pane(ui))
+                })
         });
         // Remember widths the user drags to, as proportions.
         if !resized && width > 0.0 {
