@@ -99,6 +99,18 @@ impl Colors {
             cut: pick(t.cut.as_ref(), d.cut),
             icons: Kind::ALL.map(|k| pick(t.icons.get(k.name()), d.icons[k as usize])),
         }
+        .see_through(t.opacity.unwrap_or(1.0))
+    }
+
+    /// `theme.opacity`: let the desktop show through the window's
+    /// background (the panes), but keep cards, popups and text solid.
+    fn see_through(mut self, opacity: f32) -> Self {
+        let a = opacity.clamp(0.2, 1.0);
+        if a < 1.0 {
+            self.palette.bg = self.palette.bg.gamma_multiply(a);
+            self.palette.side = self.palette.side.gamma_multiply(a);
+        }
+        self
     }
 
     fn icon(&self, kind: Kind) -> Color32 {
@@ -270,6 +282,9 @@ pub struct Gui {
     other_items: DirItems,
     /// The left pane shows Places instead of the parent folder.
     left_places: bool,
+    /// `theme.blur`, and the radius last given to the window.
+    blur: u32,
+    blur_applied: Option<u32>,
     /// The left pane (Places or the parent folder) is shown. Remembered.
     sidebar: bool,
     /// The Places sidebar: (when it was read, the list).
@@ -377,6 +392,8 @@ impl Gui {
             dir_items: DirItems::default(),
             other_items: DirItems::default(),
             left_places: true,
+            blur: 0,
+            blur_applied: None,
             sidebar: !sidebar_file().is_some_and(|f| f.exists()),
             places: (Instant::now(), Vec::new()),
             places_cursor: 0,
@@ -429,6 +446,8 @@ impl Gui {
             self.view = view;
         }
         self.left_places = cfg.general.left_pane != "parent";
+        self.blur = cfg.theme.blur.unwrap_or(0).min(64);
+        self.app.openers = crate::opener::Openers::from_config(&cfg.open).0;
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
         let default_syntax = if light {
@@ -3926,8 +3945,20 @@ impl Gui {
 }
 
 impl eframe::App for Gui {
+    /// Transparent, so `theme.opacity` can show the desktop; the panels
+    /// paint the background themselves.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Applied here rather than with the config: the window has to exist.
+        if self.blur_applied != Some(self.blur) {
+            #[cfg(target_os = "macos")]
+            crate::macos::set_blur(self.blur);
+            self.blur_applied = Some(self.blur);
+        }
         // Keyboard-first: never let egui widgets hold focus, otherwise
         // Space/Enter would "click" a focused widget instead of reaching us.
         // (The bulk-rename editor is the one exception: it needs typing focus.)

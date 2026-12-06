@@ -115,6 +115,8 @@ pub struct App {
     /// Preview id a high-resolution image was last asked for.
     large_requested: u64,
     pub show_hidden: bool,
+    /// `[open]` from the config: programs for some file types.
+    pub openers: crate::opener::Openers,
     /// How folders are sorted (all of them, in every tab).
     pub sort: fs::Sort,
     pub error: Option<String>,
@@ -162,6 +164,7 @@ impl App {
             large_preview: None,
             large_requested: u64::MAX,
             show_hidden: false,
+            openers: Default::default(),
             sort: fs::Sort::load(),
             error: None,
             message: None,
@@ -539,7 +542,14 @@ impl App {
         let path = entry.path.clone();
         if entry.is_dir {
             self.cd(path);
-        } else if let Err(e) = open_external(&path) {
+            return;
+        }
+        let result = match self.openers.program_for(&path) {
+            Some(program) => crate::opener::open_with(program, std::slice::from_ref(&path))
+                .map_err(|e| format!("cannot run {program}: {e}")),
+            None => open_external(&path).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = result {
             self.error = Some(format!("cannot open {}: {e}", path.display()));
         }
     }

@@ -19,6 +19,8 @@ pub struct Config {
     pub keymap: HashMap<String, Keys>,
     /// Shell commands bound to keys.
     pub run: Vec<RunConfig>,
+    /// Program per extension or kind: `md = "Typora"`.
+    pub open: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +98,10 @@ pub struct ThemeConfig {
     pub cut: Option<String>,
     /// Icon colors by file kind: folder, code, text, image, …
     pub icons: std::collections::BTreeMap<String, String>,
+    /// Window background opacity, 0.2 – 1.0.
+    pub opacity: Option<f32>,
+    /// Blur behind a see-through window (macOS), 0 – 64.
+    pub blur: Option<u32>,
 }
 
 /// `"j"` or `["j", "<Down>"]`.
@@ -210,6 +216,17 @@ impl Config {
                 w.push(format!("theme.icons.{kind}: {e}"));
             }
         }
+        if let Some(o) = t.opacity {
+            if !(0.2..=1.0).contains(&o) {
+                w.push("theme.opacity: must be between 0.2 and 1.0".into());
+            }
+        }
+        if let Some(b) = t.blur {
+            if b > 64 {
+                w.push("theme.blur: must be between 0 and 64".into());
+            }
+        }
+        w.extend(crate::opener::Openers::from_config(&self.open).1);
         if let Some(s) = &t.syntax {
             if !SYNTAX_THEMES.contains(&s.as_str()) {
                 w.push(format!(
@@ -298,6 +315,8 @@ pub fn template() -> String {
 
 [theme]
 # mode = "dark"             # or "light", or "classic" (the original grey look)
+# opacity = 1.0             # window background, 0.2 (see-through) to 1.0
+# blur = 0                  # blur what's behind a see-through window, 0 - 64
 # syntax = "base16-ocean.dark"
 "##,
     );
@@ -356,6 +375,20 @@ pub fn template() -> String {
 # keys = "gz"
 # cmd  = 'zip -r archive.zip "$@"'
 # desc = "zip into archive.zip"
+
+# Which program opens which files (Enter, l, double-click). Keys are
+# extensions ("md", or several: "jpg,png") or kinds (code, text, image,
+# video, audio, archive, data, other); an extension wins over a kind.
+# A value is an app's name (opened with `open -a`) or a shell command; the
+# file is added at the end, or goes where you write "$1" / "$@".
+# Anything not listed opens in the system's default app.
+#
+# [open]
+# md = "Typora"
+# "jpg,png,heic" = "Pixelmator Pro"
+# video = "IINA"
+# code = "kitty nvim"
+# log = 'kitty less +G "$1"'
 "##,
     );
     out
@@ -388,6 +421,8 @@ mod tests {
                 if is_setting
                     || body.starts_with("[[run]]")
                     || body.starts_with("[theme.icons]")
+                    || body.starts_with("[open]")
+                    || body.starts_with("\"jpg")
                     || body.starts_with("keys")
                     || body.starts_with("cmd")
                     || body.starts_with("desc")
@@ -402,6 +437,7 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}\n{uncommented}");
         assert_eq!(cfg.keymap.len(), DEFAULTS.len());
         assert_eq!(cfg.run.len(), 2);
+        assert_eq!(cfg.open.len(), 5);
         let (_, warnings) = Keymap::from_config(&cfg.keymap, &cfg.run);
         assert!(warnings.is_empty(), "{warnings:?}");
     }

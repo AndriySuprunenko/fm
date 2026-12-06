@@ -65,6 +65,34 @@ fn show_window() {
     }
 }
 
+// Private CoreGraphics calls that kitty, Alacritty and winit use for
+// background blur; there is no public API for blurring behind a window.
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSMainConnectionID() -> *mut std::ffi::c_void;
+    fn CGSSetWindowBackgroundBlurRadius(
+        connection: *mut std::ffi::c_void,
+        window: isize,
+        radius: i64,
+    ) -> i32;
+}
+
+/// `theme.blur`: blur what's behind fm's see-through parts (0 turns it off).
+pub fn set_blur(radius: u32) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        unsafe {
+            CGSSetWindowBackgroundBlurRadius(
+                CGSMainConnectionID(),
+                window.windowNumber(),
+                radius as i64,
+            );
+        }
+    }
+}
+
 /// Install the reopen handler once. AppKit installs its own handlers while
 /// launching, so this has to run after that (the first close is late enough).
 fn listen_for_reopen(ctx: &eframe::egui::Context) {

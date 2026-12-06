@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **See-through window**: `theme.opacity` (0.2 – 1.0) and `theme.blur` (0 – 64) for a translucent, blurred background.
+- **Open with**: `[open]` in the config picks the app or command that opens files, by extension (`md = "Typora"`) or kind (`video = "IINA"`, `code = "kitty nvim"`).
 - **Toolbar**: sidebar, back, forward and up buttons left of the path bar. `Ctrl-s` shows or hides the sidebar, and fm remembers it.
 - **Places sidebar**: favorites, your `m` bookmarks and every disk that is plugged in, with free space and an eject button. `gp` moves through it from the keyboard (`e` ejects). Set `left_pane = "parent"` for the old parent-folder pane.
 - **Drag and drop**: drag files onto a folder row, the other side of the split view, the parent pane or a place. A drop moves (hold `⌥` to copy); files dropped from Finder are copied in. Undo works.

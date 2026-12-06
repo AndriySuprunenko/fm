@@ -10,6 +10,7 @@ mod keymap;
 mod line;
 #[cfg(target_os = "macos")]
 mod macos;
+mod opener;
 mod ops;
 mod places;
 mod preview;
@@ -51,7 +52,10 @@ fn main() -> Result<()> {
         .with_title("fm")
         .with_inner_size([1100.0, 700.0])
         .with_min_inner_size([500.0, 300.0])
-        .with_icon(app_icon(as_app));
+        .with_icon(app_icon(as_app))
+        // See-through backgrounds (`theme.opacity`); fm paints every pixel
+        // itself, so this changes nothing at full opacity.
+        .with_transparent(true);
     viewport = match cfg.general.decorations() {
         // Like Ghostty: keep the traffic lights, but let fm paint the title
         // bar in its own background color instead of the system gray.

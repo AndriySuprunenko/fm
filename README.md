@@ -57,7 +57,8 @@ not a terminal app. You never need the mouse, but it still works.
 - **Jump (`Z`):** go back to frequent or recent folders, ranked the way
   zoxide ranks them.
 - **Config file:** set your own keymap, colors, syntax theme, pane ratios and
-  zoom, and bind shell commands to keys. Changes apply as soon as you save.
+  zoom, a see-through blurred window, which app opens which file types, and
+  bind shell commands to keys. Changes apply as soon as you save.
 - **Stays running:** like other Mac apps, `q` (or the red button) only
   closes the window; copies keep going, and the Dock icon brings fm back
   where you left it. `Q` or `⌘Q` quits.
@@ -195,9 +196,16 @@ left_pane = "parent"    # parent folder instead of the Places sidebar
 mode = "dark"           # or "light", or "classic"
 syntax = "base16-ocean.dark"
 dir = "#9fb4ff"
+opacity = 0.85          # see-through window…
+blur = 30               # …with the desktop blurred behind it (macOS)
 
 [theme.icons]
 code = "#f0a35e"        # also: folder, text, image, video, audio, archive, data, other
+
+[open]                  # which program opens which files
+md = "Typora"           # an app…
+"jpg,png" = "Pixelmator Pro"
+code = "kitty nvim"     # …or a command; also kinds: image, video, text…
 
 [keymap]
 down = ["j", "<C-n>"]
