@@ -1,16 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- **Sort order per folder**: sorting a folder changes only that folder, and fm remembers it. `:sort default` makes the current order the default for folders you haven't sorted.
-- **See-through window**: `theme.opacity` (0.2 – 1.0) and `theme.blur` (0 – 64) for a translucent, blurred background.
-- **Open with**: `[open]` in the config picks the app or command that opens files, by extension (`md = "Typora"`) or kind (`video = "IINA"`, `code = "kitty nvim"`).
-- **Toolbar**: sidebar, back, forward and up buttons left of the path bar. `Ctrl-s` shows or hides the sidebar, and fm remembers it.
+- **Split view**: two folders side by side, a third choice in the view switcher (`\`, `:view split`). `w` or a click moves to the other side; `C` / `M` copy or move the marked (or hovered) files there, with progress and undo.
 - **Places sidebar**: favorites, your `m` bookmarks and every disk that is plugged in, with free space and an eject button. `gp` moves through it from the keyboard (`e` ejects). Set `left_pane = "parent"` for the old parent-folder pane.
 - **Drag and drop**: drag files onto a folder row, the other side of the split view, the parent pane or a place. A drop moves (hold `⌥` to copy); files dropped from Finder are copied in. Undo works.
 - **Auto-refresh**: the folders on screen update by themselves when other apps change them.
+- **Toolbar**: sidebar, back, forward and up buttons left of the path bar. `Ctrl-s` shows or hides the sidebar, and fm remembers it.
+- **Sort order per folder**: sorting a folder changes only that folder, and fm remembers it. `:sort default` makes the current order the default for folders you haven't sorted.
+- **See-through window**: `theme.opacity` (0.2 – 1.0) and `theme.blur` (0 – 64) for a translucent, blurred background.
+- **Open with**: `[open]` in the config picks the app or command that opens files, by extension (`md = "Typora"`) or kind (`video = "IINA"`, `code = "kitty nvim"`).
 - Hidden files are now hidden the way Finder hides them: besides dot files, files with the hidden flag and Windows system files on USB drives (`$RECYCLE.BIN`, `desktop.ini`, `System Volume Information`, `Thumbs.db`). `.` still shows them.
-- **Split view**: two folders side by side, a third choice in the view switcher (`\`, `:view split`). `w` or a click moves to the other side; `C` / `M` copy or move the marked (or hovered) files there, with progress and undo.
 
 ## 0.2.2
 
