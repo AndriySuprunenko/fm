@@ -2531,6 +2531,7 @@ impl Gui {
                             is_symlink: false,
                             size: item.size,
                             modified: None,
+                            hidden: false,
                         };
                         let indent = item.path.matches('/').count() as f32 * 16.0;
                         entry_row(

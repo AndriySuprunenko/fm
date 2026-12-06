@@ -12,12 +12,45 @@ pub struct Entry {
     pub size: u64,
     /// Last change, for the list view.
     pub modified: Option<std::time::SystemTime>,
+    /// Hidden the way Finder hides it: a dot name, the hidden flag
+    /// (`chflags hidden`, or Windows' hidden attribute on a USB drive), or a
+    /// Windows system file such as `$RECYCLE.BIN`.
+    pub hidden: bool,
 }
 
 impl Entry {
     pub fn is_hidden(&self) -> bool {
-        self.name.starts_with('.')
+        self.hidden
     }
+}
+
+/// Files Windows keeps on every drive it touches. They usually carry the
+/// hidden attribute already; this catches drives where macOS doesn't see it.
+const WINDOWS_SYSTEM_FILES: [&str; 4] = [
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    "desktop.ini",
+    "Thumbs.db",
+];
+
+fn is_hidden(name: &str, own: Option<&fs::Metadata>) -> bool {
+    if name.starts_with('.')
+        || WINDOWS_SYSTEM_FILES
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        if own.is_some_and(|m| m.st_flags() & libc::UF_HIDDEN != 0) {
+            return true;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = own;
+    false
 }
 
 /// Read a directory, returning entries sorted with directories first,
@@ -34,6 +67,8 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
             let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             let modified = meta.as_ref().and_then(|m| m.modified().ok());
+            // The entry's own flags, not its link target's.
+            let hidden = is_hidden(&name, e.metadata().ok().as_ref());
             Some(Entry {
                 name,
                 path,
@@ -41,6 +76,7 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
                 is_symlink,
                 size,
                 modified,
+                hidden,
             })
         })
         .filter(|e| show_hidden || !e.is_hidden())
@@ -184,7 +220,30 @@ mod tests {
             is_symlink: false,
             size,
             modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+            hidden: false,
         }
+    }
+
+    #[test]
+    fn hides_like_finder() {
+        let dir = std::env::temp_dir().join(format!("fm-hidden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("$RECYCLE.BIN")).unwrap();
+        for f in [".env", "desktop.ini", "flagged.txt", "normal.txt"] {
+            fs::write(dir.join(f), "").unwrap();
+        }
+        #[cfg(target_os = "macos")]
+        std::process::Command::new("chflags")
+            .args(["hidden"])
+            .arg(dir.join("flagged.txt"))
+            .status()
+            .unwrap();
+        let shown = read_dir(&dir, false).unwrap();
+        let all = read_dir(&dir, true).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        #[cfg(target_os = "macos")]
+        assert_eq!(names(&shown), ["normal.txt"]);
+        assert_eq!(all.len(), 5);
     }
 
     fn names(v: &[Entry]) -> Vec<&str> {
