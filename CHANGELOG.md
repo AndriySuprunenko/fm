@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Drag files out** to other apps (macOS): drag files out of fm's window and drop them on Finder, the Desktop, Mail, a browser's upload box or an editor. The other app gets copies.
+
 ## 0.3.1
 
 - Syntax highlighting for many more file types: TOML, INI, `.conf`, `.env`, plists, lock files, dotfiles such as `.zshrc`, nginx, Terraform, GraphQL, Svelte, Vue, Zig, Nix and more (bat's syntax collection).

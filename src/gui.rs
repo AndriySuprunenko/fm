@@ -284,6 +284,9 @@ pub struct Gui {
     other_items: DirItems,
     /// The left pane shows Places instead of the parent folder.
     left_places: bool,
+    /// A drag out to other apps is running (macOS has the mouse); where
+    /// the pointer was when it started.
+    dragging_out: Option<egui::Pos2>,
     /// `theme.blur`, and the radius last given to the window.
     blur: u32,
     blur_applied: Option<u32>,
@@ -395,6 +398,7 @@ impl Gui {
             other_items: DirItems::default(),
             left_places: true,
             blur: 0,
+            dragging_out: None,
             blur_applied: None,
             sidebar: !sidebar_file().is_some_and(|f| f.exists()),
             places: (Instant::now(), Vec::new()),
@@ -2092,6 +2096,23 @@ impl Gui {
             );
         }
         let Some(files) = inside else { return };
+        // Out of the window: macOS takes over, so other apps can take the
+        // files.
+        #[cfg(target_os = "macos")]
+        {
+            let outside = ctx.input(|i| {
+                i.pointer.primary_down()
+                    && i.pointer
+                        .hover_pos()
+                        .is_none_or(|p| !i.content_rect().contains(p))
+            }) || (ctx.input(|i| i.pointer.primary_down())
+                && crate::macos::pointer_over_other_window());
+            if outside && crate::macos::drag_out(ctx, &files.paths) {
+                egui::DragAndDrop::clear_payload(ctx);
+                self.dragging_out = pointer;
+                return;
+            }
+        }
         // What is being dragged, next to the pointer.
         if let Some(pos) = pointer {
             let what = match files.paths.as_slice() {
@@ -3962,6 +3983,45 @@ impl Gui {
 }
 
 impl eframe::App for Gui {
+    /// After a drag out of the window, macOS keeps the mouse-up; tell egui
+    /// the button is up again, or it would think the drag goes on.
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        // Files dragged out of the window: hand them to macOS here, before
+        // egui sees the pointer leave (it would cancel its own drag).
+        #[cfg(target_os = "macos")]
+        if self.dragging_out.is_none() {
+            if let Some(files) = egui::DragAndDrop::payload::<DragFiles>(ctx) {
+                let rect = raw_input.screen_rect.unwrap_or(ctx.content_rect());
+                let leaving = raw_input.events.iter().any(|e| match e {
+                    egui::Event::PointerGone => true,
+                    egui::Event::PointerMoved(p) => !rect.contains(*p),
+                    _ => false,
+                });
+                if leaving
+                    && ctx.input(|i| i.pointer.primary_down())
+                    && crate::macos::drag_out(ctx, &files.paths)
+                {
+                    egui::DragAndDrop::clear_payload(ctx);
+                    self.dragging_out = ctx
+                        .input(|i| i.pointer.latest_pos())
+                        .or(Some(rect.center()));
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.dragging_out.is_some() && crate::macos::take_drag_ended() {
+            let pos = self.dragging_out.take().unwrap_or_default();
+            raw_input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            });
+            raw_input.events.push(egui::Event::PointerGone);
+        }
+        let _ = raw_input;
+    }
+
     /// Transparent, so `theme.opacity` can show the desktop; the panels
     /// paint the background themselves.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

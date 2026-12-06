@@ -115,3 +115,145 @@ fn listen_for_reopen(ctx: &eframe::egui::Context) {
     // The event manager doesn't keep the handler alive; it lives as long as fm.
     std::mem::forget(handler);
 }
+
+// ---- dragging files out to other apps ---------------------------------------
+//
+// Inside the window a drag is fm's own (move onto a folder, ⌥ copies).
+// Once the pointer leaves the window with files, fm hands them to macOS as
+// a regular file drag, so Finder, Mail, a browser's upload box or an editor
+// can take them. Other apps get copies; nothing is moved out of fm's folder.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use objc2::MainThreadOnly;
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{
+    NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSEvent, NSEventModifierFlags, NSEventType, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
+
+/// Set when a drag out of the window ends (dropped or cancelled).
+static DRAG_ENDED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// AppKit doesn't keep the drag source alive; we do, until the next drag.
+    static SOURCE: RefCell<Option<Retained<DragSource>>> = const { RefCell::new(None) };
+    static DRAG_CTX: RefCell<Option<eframe::egui::Context>> = const { RefCell::new(None) };
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FmDragSource"]
+    struct DragSource;
+
+    unsafe impl NSObjectProtocol for DragSource {}
+
+    unsafe impl NSDraggingSource for DragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn operation_mask(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            NSDragOperation::Copy | NSDragOperation::Generic
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn ended(&self, _session: &NSDraggingSession, _point: NSPoint, _op: NSDragOperation) {
+            DRAG_ENDED.store(true, Ordering::Relaxed);
+            DRAG_CTX.with(|c| {
+                if let Some(ctx) = &*c.borrow() {
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+);
+
+/// Start a macOS file drag with `paths`, from where the pointer is now.
+/// Returns false if it couldn't start (then fm's own drag goes on).
+pub fn drag_out(ctx: &eframe::egui::Context, paths: &[PathBuf]) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow().or_else(|| app.mainWindow()) else {
+        return false;
+    };
+    let Some(view) = window.contentView() else {
+        return false;
+    };
+    let in_window = window.mouseLocationOutsideOfEventStream();
+    let at = view.convertPoint_fromView(in_window, None);
+    let workspace = NSWorkspace::sharedWorkspace();
+    let size = 48.0;
+    let mut items = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let path_str = NSString::from_str(&path.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&path_str);
+        let item = NSDraggingItem::initWithPasteboardWriter(
+            NSDraggingItem::alloc(),
+            ProtocolObject::from_ref(&*url),
+        );
+        // A small stack of icons under the pointer.
+        let offset = i.min(4) as f64 * 6.0;
+        let frame = NSRect::new(
+            NSPoint::new(at.x - size / 2.0 + offset, at.y - size / 2.0 - offset),
+            NSSize::new(size, size),
+        );
+        let icon = workspace.iconForFile(&path_str);
+        unsafe { item.setDraggingFrame_contents(frame, Some(&icon)) };
+        items.push(item);
+    }
+    if items.is_empty() {
+        return false;
+    }
+    // AppKit wants the mouse event that started the drag; the pointer is
+    // held down, so a "dragged" event at its position is what it expects.
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseDragged,
+        in_window,
+        NSEventModifierFlags::empty(),
+        objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+        window.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    );
+    let Some(event) = event else { return false };
+    let source: Retained<DragSource> = unsafe { msg_send![DragSource::alloc(mtm), init] };
+    let items = NSArray::from_retained_slice(&items);
+    DRAG_ENDED.store(false, Ordering::Relaxed);
+    DRAG_CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    let _session = view.beginDraggingSessionWithItems_event_source(
+        &items,
+        &event,
+        ProtocolObject::from_ref(&*source),
+    );
+    SOURCE.with(|s| *s.borrow_mut() = Some(source));
+    true
+}
+
+/// Whether a drag out of the window has ended since the last call.
+pub fn take_drag_ended() -> bool {
+    DRAG_ENDED.swap(false, Ordering::Relaxed)
+}
+
+/// Whether another app's window is on top under the pointer, even if fm's
+/// window is behind it there (floating windows, overlapping windows).
+pub fn pointer_over_other_window() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let at = NSEvent::mouseLocation();
+    let top = objc2_app_kit::NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(at, 0, mtm);
+    !NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .any(|w| w.windowNumber() == top)
+}

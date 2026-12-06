@@ -66,8 +66,9 @@ not a terminal app. You never need the mouse, but it still works.
   plugged in with its free space and an eject button (`gp` from the
   keyboard). `left_pane = "parent"` brings back yazi's parent pane.
 - **Drag and drop:** drag files onto a folder, the other side of the split
-  view or a place. A drop moves (hold `⌥` to copy), and files dropped
-  from Finder are copied in.
+  view or a place. A drop moves (hold `⌥` to copy). Files dropped in from
+  Finder are copied in, and files dragged out of fm go to any app (Finder,
+  Mail, a browser…) as copies.
 - **Always current:** folders refresh by themselves when other apps change
   their files.
 - **Tiling-friendly:** hide the title bar (or all window decorations), and the
@@ -173,7 +174,7 @@ Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 The mouse works too: click to select, double-click to open, use the
 sidebar / back / forward / up buttons left of the path bar, click a path
 segment, a place or the parent pane to go there, click the empty part of
-the path bar to type a path, drag files onto folders (⌥ copies), and drag
+the path bar to type a path, drag files onto folders (⌥ copies) or out to other apps, and drag
 the pane borders.
 
 ## Config
