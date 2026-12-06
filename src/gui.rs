@@ -191,6 +191,11 @@ enum Click {
     OtherEnter(usize),
     /// The eject button of a disk in the Places sidebar.
     Eject(PathBuf),
+    /// Toolbar buttons left of the path bar.
+    ToggleSidebar,
+    Back,
+    Forward,
+    Up,
 }
 
 /// State of the built-in bulk-rename editor.
@@ -265,6 +270,8 @@ pub struct Gui {
     other_items: DirItems,
     /// The left pane shows Places instead of the parent folder.
     left_places: bool,
+    /// The left pane (Places or the parent folder) is shown. Remembered.
+    sidebar: bool,
     /// The Places sidebar: (when it was read, the list).
     places: (Instant, Vec<crate::places::Place>),
     /// The row under the cursor while moving through Places (`gp`).
@@ -370,6 +377,7 @@ impl Gui {
             dir_items: DirItems::default(),
             other_items: DirItems::default(),
             left_places: true,
+            sidebar: !sidebar_file().is_some_and(|f| f.exists()),
             places: (Instant::now(), Vec::new()),
             places_cursor: 0,
             drop_zones: Default::default(),
@@ -728,11 +736,15 @@ impl Gui {
                     Some((self.preview_offset - PREVIEW_STEP * n as f32).max(0.0));
             }
             Action::ToggleHidden => app.toggle_hidden(),
+            Action::ToggleSidebar => self.toggle_sidebar(),
             Action::Reload => app.reload(),
             Action::Help => self.show_help = true,
             Action::Hide => self.close_window(ctx),
             Action::Quit => self.quit(ctx),
             Action::Places => {
+                if !self.sidebar {
+                    self.toggle_sidebar();
+                }
                 self.refresh_places(true);
                 let list = &self.places.1;
                 self.places_cursor = crate::places::current(list, &self.app.cwd).unwrap_or(0);
@@ -1515,6 +1527,10 @@ impl Gui {
             Click::View(v) => self.set_view(v),
             Click::Sort(by) => self.app.sort_by(by),
             Click::EditPath => self.start_goto(),
+            Click::ToggleSidebar => self.toggle_sidebar(),
+            Click::Back => self.app.back(),
+            Click::Forward => self.app.forward(),
+            Click::Up => self.app.leave(),
             Click::OtherSide(i) => {
                 self.app.switch_side();
                 if let Some(i) = i {
@@ -1580,106 +1596,194 @@ impl Gui {
         );
     }
 
+    /// Show or hide the left pane, and remember it.
+    fn toggle_sidebar(&mut self) {
+        self.sidebar = !self.sidebar;
+        if !self.sidebar && self.mode == Mode::Places {
+            self.mode = Mode::Normal;
+        }
+        if let Some(file) = sidebar_file() {
+            if self.sidebar {
+                let _ = std::fs::remove_file(file);
+            } else {
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(file, "hidden\n");
+            }
+        }
+    }
+
+    /// Sidebar, back, forward and up: the buttons left of the path bar.
+    fn toolbar(&self, ui: &mut Ui) -> Option<Click> {
+        let p = self.colors.palette;
+        let mut click = None;
+        let size = egui::vec2(30.0, 30.0);
+        let root = self.app.cwd.parent().is_none();
+        let buttons = [
+            (
+                Click::ToggleSidebar,
+                ToolIcon::Sidebar,
+                true,
+                "sidebar  (Ctrl-s)",
+            ),
+            (
+                Click::Back,
+                ToolIcon::Back,
+                self.app.can_go_back(),
+                "back  (H)",
+            ),
+            (
+                Click::Forward,
+                ToolIcon::Forward,
+                self.app.can_go_forward(),
+                "forward  (L)",
+            ),
+            (Click::Up, ToolIcon::Up, !root, "enclosing folder  (h)"),
+        ];
+        for (i, (action, icon, enabled, tip)) in buttons.into_iter().enumerate() {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let sense = if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let mut resp = ui.interact(rect, egui::Id::unique(("toolbar", i)), sense);
+            if enabled {
+                resp = resp
+                    .on_hover_text(tip)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            let on = icon == ToolIcon::Sidebar && self.sidebar;
+            if on {
+                ui.painter().rect_filled(rect, 8.0, p.selection);
+            } else if enabled && resp.hovered() {
+                ui.painter().rect_filled(rect, 8.0, p.hover);
+            }
+            let color = if on {
+                p.selection_text
+            } else if enabled {
+                p.text
+            } else {
+                p.weak.gamma_multiply(0.45)
+            };
+            paint_tool_icon(ui.painter(), rect.center(), icon, color);
+            if enabled && resp.clicked() {
+                click = Some(action);
+            }
+            if i == 0 {
+                ui.add_space(4.0);
+            }
+        }
+        ui.add_space(6.0);
+        click
+    }
+
     fn path_bar(&self, ui: &mut Ui) -> Option<Click> {
         let p = self.colors.palette;
         let mut click = None;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(v) = self.view_switcher(ui) {
-                click = Some(Click::View(v));
-            }
-            ui.add_space(6.0);
-            // Tabs on the right, shown once there is more than one.
-            if self.app.tab_count() > 1 {
-                let titles = self.app.tab_titles();
-                for (i, title) in titles.iter().enumerate().rev() {
-                    let active = i == self.app.active_tab;
-                    let (fill, color) = if active {
-                        (p.selection, p.selection_text)
-                    } else {
-                        (p.surface, p.weak)
-                    };
-                    let resp = egui::Frame::NONE
-                        .fill(fill)
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            if active { p.selection } else { p.border },
-                        ))
-                        .corner_radius(8)
-                        .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{}", i + 1))
-                                    .monospace()
-                                    .color(color.gamma_multiply(0.7)),
-                            );
-                            ui.label(RichText::new(title).color(color));
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if resp.clicked() {
-                        click = Some(Click::Tab(i));
-                    }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            click = self.toolbar(ui);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(v) = self.view_switcher(ui) {
+                    click = Some(Click::View(v));
                 }
-                ui.add_space(4.0);
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                egui::Frame::NONE
-                    .fill(p.surface)
-                    .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(12, 5))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if self.mode == Mode::GoTo {
-                            // Typing a path: the text with a caret.
-                            let (before, after) = self.line.split();
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.label(RichText::new(before).color(p.text));
-                            let (caret, _) =
-                                ui.allocate_exact_size(egui::vec2(2.0, 16.0), Sense::hover());
-                            ui.painter().rect_filled(caret, 1.0, p.accent);
-                            ui.label(RichText::new(after).color(p.text));
-                            return;
+                ui.add_space(6.0);
+                // Tabs on the right, shown once there is more than one.
+                if self.app.tab_count() > 1 {
+                    let titles = self.app.tab_titles();
+                    for (i, title) in titles.iter().enumerate().rev() {
+                        let active = i == self.app.active_tab;
+                        let (fill, color) = if active {
+                            (p.selection, p.selection_text)
+                        } else {
+                            (p.surface, p.weak)
+                        };
+                        let resp = egui::Frame::NONE
+                            .fill(fill)
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if active { p.selection } else { p.border },
+                            ))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("{}", i + 1))
+                                        .monospace()
+                                        .color(color.gamma_multiply(0.7)),
+                                );
+                                ui.label(RichText::new(title).color(color));
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if resp.clicked() {
+                            click = Some(Click::Tab(i));
                         }
-                        // Clicking the empty part of the bar types a path.
-                        // Registered first, so the crumbs (drawn on top)
-                        // keep their own clicks.
-                        let field = ui
-                            .interact(
-                                ui.max_rect(),
-                                egui::Id::unique("path_field"),
-                                Sense::click(),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::Text);
-                        if field.clicked() {
-                            click = Some(Click::EditPath);
-                        }
-                        let crumbs = self.crumbs();
-                        for (i, (name, dir, last)) in crumbs.iter().cloned().enumerate() {
-                            // The root is shown as "/" already; no separator after it.
-                            if i > 0 && crumbs[i - 1].0 != "/" {
-                                ui.label(RichText::new("/").color(p.weak.gamma_multiply(0.6)));
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::Frame::NONE
+                        .fill(p.surface)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(12, 5))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if self.mode == Mode::GoTo {
+                                // Typing a path: the text with a caret.
+                                let (before, after) = self.line.split();
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.label(RichText::new(before).color(p.text));
+                                let (caret, _) =
+                                    ui.allocate_exact_size(egui::vec2(2.0, 16.0), Sense::hover());
+                                ui.painter().rect_filled(caret, 1.0, p.accent);
+                                ui.label(RichText::new(after).color(p.text));
+                                return;
                             }
-                            let text = if last {
-                                RichText::new(name).color(p.text).strong()
-                            } else {
-                                RichText::new(name).color(p.weak)
-                            };
-                            let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
-                            if last {
-                                // The current folder: clicking it types a path too.
-                                if resp.on_hover_cursor(egui::CursorIcon::Text).clicked() {
-                                    click = Some(Click::EditPath);
+                            // Clicking the empty part of the bar types a path.
+                            // Registered first, so the crumbs (drawn on top)
+                            // keep their own clicks.
+                            let field = ui
+                                .interact(
+                                    ui.max_rect(),
+                                    egui::Id::unique("path_field"),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::Text);
+                            if field.clicked() {
+                                click = Some(Click::EditPath);
+                            }
+                            let crumbs = self.crumbs();
+                            for (i, (name, dir, last)) in crumbs.iter().cloned().enumerate() {
+                                // The root is shown as "/" already; no separator after it.
+                                if i > 0 && crumbs[i - 1].0 != "/" {
+                                    ui.label(RichText::new("/").color(p.weak.gamma_multiply(0.6)));
                                 }
-                            } else if resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                click = Some(Click::Cd(dir));
+                                let text = if last {
+                                    RichText::new(name).color(p.text).strong()
+                                } else {
+                                    RichText::new(name).color(p.weak)
+                                };
+                                let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
+                                if last {
+                                    // The current folder: clicking it types a path too.
+                                    if resp.on_hover_cursor(egui::CursorIcon::Text).clicked() {
+                                        click = Some(Click::EditPath);
+                                    }
+                                } else if resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    click = Some(Click::Cd(dir));
+                                }
                             }
-                        }
-                    });
+                        });
+                });
             });
         });
         click
@@ -3565,6 +3669,38 @@ fn paint_eject_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
 }
 
 /// The little pictures on the view switcher, drawn with lines.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolIcon {
+    Sidebar,
+    Back,
+    Forward,
+    Up,
+}
+
+/// The toolbar icons, drawn with strokes like the view icons.
+fn paint_tool_icon(painter: &egui::Painter, c: egui::Pos2, icon: ToolIcon, color: Color32) {
+    let stroke = egui::Stroke::new(1.6, color);
+    let pt = |x: f32, y: f32| c + egui::vec2(x, y);
+    match icon {
+        ToolIcon::Sidebar => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(15.0, 13.0));
+            painter.rect_stroke(r, 3.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment([pt(-2.5, -6.5), pt(-2.5, 6.5)], stroke);
+        }
+        ToolIcon::Back | ToolIcon::Forward | ToolIcon::Up => {
+            // An arrow pointing left; the others are it turned.
+            let turn = |x: f32, y: f32| match icon {
+                ToolIcon::Back => pt(x, y),
+                ToolIcon::Forward => pt(-x, y),
+                _ => pt(y, x),
+            };
+            painter.line_segment([turn(-6.0, 0.0), turn(6.0, 0.0)], stroke);
+            painter.line_segment([turn(-6.0, 0.0), turn(-1.0, -5.0)], stroke);
+            painter.line_segment([turn(-6.0, 0.0), turn(-1.0, 5.0)], stroke);
+        }
+    }
+}
+
 fn paint_view_icon(painter: &egui::Painter, c: egui::Pos2, view: View, color: Color32) {
     let stroke = egui::Stroke::new(1.4, color);
     match view {
@@ -3881,7 +4017,7 @@ impl eframe::App for Gui {
         if self.left_places {
             self.refresh_places(false);
         }
-        let left = (self.left_places || self.view == View::Columns).then(|| {
+        let left = (self.sidebar && (self.left_places || self.view == View::Columns)).then(|| {
             let default = if self.left_places {
                 (width * left_frac).max(170.0)
             } else {
@@ -3950,4 +4086,9 @@ impl eframe::App for Gui {
             self.apply(c);
         }
     }
+}
+
+/// Present while the sidebar is hidden.
+fn sidebar_file() -> Option<PathBuf> {
+    Some(crate::jump::data_dir()?.join("sidebar-hidden"))
 }

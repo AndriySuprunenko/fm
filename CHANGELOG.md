@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Toolbar**: sidebar, back, forward and up buttons left of the path bar. `Ctrl-s` shows or hides the sidebar, and fm remembers it.
 - **Places sidebar**: favorites, your `m` bookmarks and every disk that is plugged in, with free space and an eject button. `gp` moves through it from the keyboard (`e` ejects). Set `left_pane = "parent"` for the old parent-folder pane.
 - **Drag and drop**: drag files onto a folder row, the other side of the split view, the parent pane or a place. A drop moves (hold `⌥` to copy); files dropped from Finder are copied in. Undo works.
 - **Auto-refresh**: the folders on screen update by themselves when other apps change them.

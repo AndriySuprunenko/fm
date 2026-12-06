@@ -153,6 +153,7 @@ Press `?` inside fm to see the full list, including your own changes.
 | `''` | back to the previous folder |
 | `Ctrl-c` | cancel running copies / moves |
 | `.` | show / hide hidden files |
+| `Ctrl-s` | show / hide the sidebar |
 | `\` | switch view: columns, grid or split |
 | `w` / `C` / `M` | split view: other side / copy there / move there |
 | `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses; remembered |
@@ -168,7 +169,8 @@ Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
-The mouse works too: click to select, double-click to open, click a path
+The mouse works too: click to select, double-click to open, use the
+sidebar / back / forward / up buttons left of the path bar, click a path
 segment, a place or the parent pane to go there, click the empty part of
 the path bar to type a path, drag files onto folders (⌥ copies), and drag
 the pane borders.

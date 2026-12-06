@@ -119,6 +119,7 @@ pub enum Action {
     PrevTab,
     CloseTab,
     ToggleHidden,
+    ToggleSidebar,
     Reload,
     Help,
     Hide,
@@ -259,6 +260,12 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &["gp"],
         action: Action::Places,
         desc: "places: favorites, bookmarks and disks (e ejects)",
+    },
+    DefaultBinding {
+        name: "toggle_sidebar",
+        keys: &["<C-s>"],
+        action: Action::ToggleSidebar,
+        desc: "show / hide the sidebar",
     },
     DefaultBinding {
         name: "toggle_mark",

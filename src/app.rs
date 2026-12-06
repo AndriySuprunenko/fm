@@ -436,6 +436,14 @@ impl App {
         }
     }
 
+    pub fn can_go_back(&self) -> bool {
+        !self.history_back.is_empty()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        !self.history_forward.is_empty()
+    }
+
     /// `H`: previous folder in history.
     pub fn back(&mut self) {
         if let Some(dir) = self.history_back.pop() {
