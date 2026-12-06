@@ -203,6 +203,8 @@ enum Click {
     OtherEnter(usize),
     /// The eject button of a disk in the Places sidebar.
     Eject(PathBuf),
+    /// Split view: a column title on the other side sorts that folder.
+    OtherSort(crate::fs::SortBy),
     /// Toolbar buttons left of the path bar.
     ToggleSidebar,
     Back,
@@ -794,7 +796,7 @@ impl Gui {
             }
             Action::EditPath => {} // handled above
             Action::Sort(by) => app.sort_by(by),
-            Action::SortReverse => app.sort_by(app.sort.by),
+            Action::SortReverse => app.sort_by(app.sort().by),
             Action::QuickLook => {
                 if app.hovered().is_some() {
                     self.mode = Mode::QuickLook;
@@ -1490,12 +1492,14 @@ impl Gui {
             }
             "extract" => self.app.extract(),
             "sort" => match arg {
-                "reverse" | "rev" | "r" => self.app.sort_by(self.app.sort.by),
+                "reverse" | "rev" | "r" => self.app.sort_by(self.app.sort().by),
+                "default" | "all" => self.app.sort_default(),
                 _ => match crate::fs::SortBy::named(arg) {
                     Some(by) => self.app.sort_by(by),
                     None => {
-                        self.app.error =
-                            Some("usage: :sort name | modified | size | kind | reverse".into())
+                        self.app.error = Some(
+                            "usage: :sort name | modified | size | kind | reverse | default".into(),
+                        )
                     }
                 },
             },
@@ -1545,6 +1549,10 @@ impl Gui {
             Click::Tab(i) => self.app.switch_tab(i),
             Click::View(v) => self.set_view(v),
             Click::Sort(by) => self.app.sort_by(by),
+            Click::OtherSort(by) => {
+                self.app.switch_side();
+                self.app.sort_by(by);
+            }
             Click::EditPath => self.start_goto(),
             Click::ToggleSidebar => self.toggle_sidebar(),
             Click::Back => self.app.back(),
@@ -1993,7 +2001,7 @@ impl Gui {
         }
         let list = matches!(self.view, View::Columns | View::Split);
         if list {
-            if let Some(by) = list_header(ui, &self.colors, app.sort) {
+            if let Some(by) = list_header(ui, &self.colors, app.sort()) {
                 click = Some(Click::Sort(by));
             }
         }
@@ -2423,8 +2431,8 @@ impl Gui {
             return None;
         }
         let mut click = None;
-        if let Some(by) = list_header(ui, &self.colors, self.app.sort) {
-            click = Some(Click::Sort(by));
+        if let Some(by) = list_header(ui, &self.colors, self.app.sorts.get(o.cwd())) {
+            click = Some(Click::OtherSort(by));
         }
         let clip: Option<(HashSet<&Path>, bool)> = self
             .app

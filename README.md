@@ -157,7 +157,7 @@ Press `?` inside fm to see the full list, including your own changes.
 | `Ctrl-s` | show / hide the sidebar |
 | `\` | switch view: columns, grid or split |
 | `w` / `C` / `M` | split view: other side / copy there / move there |
-| `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses; remembered |
+| `on` `om` `os` `ok` | sort by name, date, size, kind (again: reverse); `or` reverses; remembered per folder |
 | `R` | reload |
 | `:` | command line |
 | `Ctrl-L` / `⌘L` | type a path in the path bar (`Tab` completes) |
@@ -166,7 +166,7 @@ Press `?` inside fm to see the full list, including your own changes.
 
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
-`:view [columns|grid|split]`, `:sort name|modified|size|kind|reverse`,
+`:view [columns|grid|split]`, `:sort name|modified|size|kind|reverse|default`,
 `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 

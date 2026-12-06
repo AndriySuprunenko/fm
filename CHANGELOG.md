@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Sort order per folder**: sorting a folder changes only that folder, and fm remembers it. `:sort default` makes the current order the default for folders you haven't sorted.
 - **See-through window**: `theme.opacity` (0.2 – 1.0) and `theme.blur` (0 – 64) for a translucent, blurred background.
 - **Open with**: `[open]` in the config picks the app or command that opens files, by extension (`md = "Typora"`) or kind (`video = "IINA"`, `code = "kitty nvim"`).
 - **Toolbar**: sidebar, back, forward and up buttons left of the path bar. `Ctrl-s` shows or hides the sidebar, and fm remembers it.

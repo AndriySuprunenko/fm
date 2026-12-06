@@ -117,8 +117,8 @@ pub struct App {
     pub show_hidden: bool,
     /// `[open]` from the config: programs for some file types.
     pub openers: crate::opener::Openers,
-    /// How folders are sorted (all of them, in every tab).
-    pub sort: fs::Sort,
+    /// How each folder is sorted.
+    pub sorts: fs::Sorts,
     pub error: Option<String>,
     /// Non-error feedback such as "Yanked 3 items".
     pub message: Option<String>,
@@ -165,7 +165,7 @@ impl App {
             large_requested: u64::MAX,
             show_hidden: false,
             openers: Default::default(),
-            sort: fs::Sort::load(),
+            sorts: fs::Sorts::load(),
             error: None,
             message: None,
             clipboard: None,
@@ -197,7 +197,7 @@ impl App {
         let keep = self.hovered().map(|e| e.path.clone());
         match fs::read_dir(&self.cwd, self.show_hidden) {
             Ok(mut entries) => {
-                fs::sort(&mut entries, self.sort);
+                fs::sort(&mut entries, self.sorts.get(&self.cwd));
                 self.entries = entries;
             }
             Err(e) => {
@@ -214,7 +214,7 @@ impl App {
         self.parent_cursor = 0;
         if let Some(parent) = self.cwd.parent() {
             if let Ok(mut entries) = fs::read_dir(parent, self.show_hidden) {
-                fs::sort(&mut entries, self.sort);
+                fs::sort(&mut entries, self.sorts.get(parent));
                 self.parent_cursor = entries.iter().position(|e| e.path == self.cwd).unwrap_or(0);
                 self.parent_entries = entries;
             }
@@ -226,8 +226,9 @@ impl App {
     /// Re-read the split view's other folder, keeping its cursor on the
     /// same file.
     fn reload_other(&mut self) {
-        let (show_hidden, sort) = (self.show_hidden, self.sort);
+        let show_hidden = self.show_hidden;
         let Some(o) = &mut self.other else { return };
+        let sort = self.sorts.get(&o.slot.cwd);
         let keep = o
             .entries
             .get(o.cursor)
@@ -300,7 +301,7 @@ impl App {
         if is_dir {
             self.preview = Arc::new(match fs::read_dir(&path, self.show_hidden) {
                 Ok(mut entries) => {
-                    fs::sort(&mut entries, self.sort);
+                    fs::sort(&mut entries, self.sorts.get(&path));
                     Preview::Dir(entries)
                 }
                 Err(err) => Preview::Error(err.to_string()),
@@ -626,20 +627,37 @@ impl App {
             })
     }
 
-    /// Sort by `by`; asking for the current order again reverses it.
+    /// The current folder's order.
+    pub fn sort(&self) -> fs::Sort {
+        self.sorts.get(&self.cwd)
+    }
+
+    /// Sort this folder by `by`; asking for its current order again
+    /// reverses it. Other folders keep their own order.
     pub fn sort_by(&mut self, by: fs::SortBy) {
-        self.sort = if self.sort.by == by {
-            fs::Sort {
-                by,
-                reverse: !self.sort.reverse,
-            }
-        } else {
-            fs::Sort { by, reverse: false }
+        let now = self.sort();
+        let sort = fs::Sort {
+            by,
+            reverse: now.by == by && !now.reverse,
         };
-        self.sort.save();
+        let cwd = self.cwd.clone();
+        self.sorts.set(&cwd, sort);
         self.reload();
-        let dir = if self.sort.reverse { ", reversed" } else { "" };
-        self.message = Some(format!("Sorted by {}{dir}", by.name()));
+        let dir = if sort.reverse { ", reversed" } else { "" };
+        self.message = Some(format!("Sorted this folder by {}{dir}", by.name()));
+    }
+
+    /// `:sort default`: this folder's order for every folder not sorted
+    /// on its own.
+    pub fn sort_default(&mut self) {
+        let sort = self.sort();
+        self.sorts.set_default(sort);
+        self.reload();
+        let dir = if sort.reverse { ", reversed" } else { "" };
+        self.message = Some(format!(
+            "All folders sort by {}{dir} unless sorted on their own",
+            sort.by.name()
+        ));
     }
 
     pub fn toggle_hidden(&mut self) {

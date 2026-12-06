@@ -167,6 +167,76 @@ impl Sort {
     }
 }
 
+/// Each folder's own order, like Finder: sorting a folder changes only
+/// that folder. Folders you never sorted use the default order (the one
+/// from `:sort default`, or by name).
+#[derive(Debug, Clone, Default)]
+pub struct Sorts {
+    pub default: Sort,
+    dirs: std::collections::HashMap<PathBuf, Sort>,
+}
+
+impl Sorts {
+    fn file() -> Option<PathBuf> {
+        Some(crate::jump::data_dir()?.join("sorts.tsv"))
+    }
+
+    /// The saved orders. The default comes from the `sort` file, which used
+    /// to hold the one order for every folder.
+    pub fn load() -> Sorts {
+        let mut sorts = Sorts {
+            default: Sort::load(),
+            dirs: Default::default(),
+        };
+        let text = Sorts::file().and_then(|f| std::fs::read_to_string(f).ok());
+        for line in text.iter().flat_map(|t| t.lines()) {
+            if let Some((dir, order)) = line.rsplit_once('\t') {
+                if let Some(sort) = Sort::from_line(order) {
+                    sorts.dirs.insert(PathBuf::from(dir), sort);
+                }
+            }
+        }
+        sorts
+    }
+
+    pub fn get(&self, dir: &Path) -> Sort {
+        self.dirs.get(dir).copied().unwrap_or(self.default)
+    }
+
+    /// Remember `sort` for `dir`, and save.
+    pub fn set(&mut self, dir: &Path, sort: Sort) {
+        if sort == self.default {
+            self.dirs.remove(dir);
+        } else {
+            self.dirs.insert(dir.to_path_buf(), sort);
+        }
+        self.save();
+    }
+
+    /// Make `sort` the order of every folder you haven't sorted yourself.
+    pub fn set_default(&mut self, sort: Sort) {
+        self.default = sort;
+        sort.save();
+        self.dirs.retain(|_, s| *s != sort);
+        self.save();
+    }
+
+    fn save(&self) {
+        let Some(file) = Sorts::file() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut lines: Vec<String> = self
+            .dirs
+            .iter()
+            .filter(|(dir, _)| !dir.to_string_lossy().contains(['\t', '\n']))
+            .map(|(dir, s)| format!("{}\t{}", dir.display(), s.to_line().trim_end()))
+            .collect();
+        lines.sort();
+        let _ = std::fs::write(file, lines.join("\n") + "\n");
+    }
+}
+
 /// Sort a listing; folders first, ties broken by name.
 pub fn sort(entries: &mut [Entry], sort: Sort) {
     if sort == Sort::default() {
