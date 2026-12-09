@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
 - `Tab` on the `:` line completes **file names** too, not only folders (folders are listed first). `:cd` to a file opens its folder with the file selected.
 - **`:e <file>`** (also `:open`, `:edit`) opens a file the way `Enter` does: its `[open]` app, unpacking an archive, or the default app. A folder is opened in fm.
