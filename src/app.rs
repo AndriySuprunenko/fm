@@ -556,7 +556,12 @@ impl App {
             self.cd(path);
             return;
         }
-        let result = match self.openers.program_for(&path) {
+        let program = self.openers.program_for(&path);
+        if program.is_none() && crate::archive::extracts_on_open(&file_name(&path)) {
+            self.extract_paths(vec![path]);
+            return;
+        }
+        let result = match program {
             Some(program) => crate::opener::open_with(program, std::slice::from_ref(&path))
                 .map_err(|e| format!("cannot run {program}: {e}")),
             None => open_external(&path).map_err(|e| e.to_string()),
@@ -1156,8 +1161,14 @@ impl App {
 
     /// `E`: extract the marked or hovered archives into the current folder.
     pub fn extract(&mut self) {
-        let archives: Vec<PathBuf> = self
-            .targets()
+        let targets = self.targets();
+        self.clear_marks();
+        self.extract_paths(targets);
+    }
+
+    /// Extract these archives (others are skipped) into the current folder.
+    fn extract_paths(&mut self, paths: Vec<PathBuf>) {
+        let archives: Vec<PathBuf> = paths
             .into_iter()
             .filter(|p| !p.is_dir() && crate::archive::is_archive(&file_name(p)))
             .collect();
@@ -1166,7 +1177,6 @@ impl App {
             return;
         }
         let dir = self.cwd.clone();
-        self.clear_marks();
         let label = match archives.as_slice() {
             [one] => format!("Extracting {}", file_name(one)),
             many => format!("Extracting {} archives", many.len()),

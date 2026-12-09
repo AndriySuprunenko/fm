@@ -53,6 +53,17 @@ fn suffix(name: &str) -> Option<&'static str> {
         .find(|s| lower.ends_with(s) && lower.len() > s.len())
 }
 
+/// Opening this file (Enter, double-click) unpacks it in fm instead of
+/// handing it to Archive Utility, which unpacks it and jumps to Finder.
+/// Installers, disk images, Java archives and comic books still open in
+/// their own apps.
+pub fn extracts_on_open(name: &str) -> bool {
+    !matches!(
+        suffix(name),
+        None | Some(".pkg" | ".iso" | ".xar" | ".jar" | ".war" | ".apk" | ".xpi" | ".cbz" | ".cbr")
+    )
+}
+
 /// "photos.tar.gz" → "TAR.GZ", for the details card.
 pub fn format_name(name: &str) -> Option<String> {
     suffix(name).map(|s| s.trim_start_matches('.').to_ascii_uppercase())
@@ -361,5 +372,22 @@ mod tests {
         // Again: the name is taken, so it gets a suffix.
         assert_eq!(extract(&tgz, &out).unwrap(), out.join("proj_1"));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_real_archives_unpack_on_open() {
+        for name in ["a.zip", "b.tar.gz", "c.7z", "d.RAR", "e.tgz"] {
+            assert!(extracts_on_open(name), "{name}");
+        }
+        for name in [
+            "setup.pkg",
+            "disk.iso",
+            "app.jar",
+            "comic.cbz",
+            "notes.txt",
+            "x.dmg",
+        ] {
+            assert!(!extracts_on_open(name), "{name}");
+        }
     }
 }
