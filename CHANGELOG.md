@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 - **Command line completion and history:** `:` suggests commands as you type, with a short description of each; `Tab` / `Shift-Tab` pick one. Arguments complete too: folders for `:cd` and `:tabnew`, the orders for `:sort`, the views for `:view`. `↑` / `↓` (or `Ctrl-p` / `Ctrl-n`) recall earlier commands starting with what you typed, like vim, and `/` searches get the same. Both histories are saved in `~/.local/share/fm/`.
 
