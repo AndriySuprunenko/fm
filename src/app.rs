@@ -1213,6 +1213,48 @@ impl App {
         });
     }
 
+    /// `gz`: zip the marked or hovered items into the current folder. One
+    /// item becomes `<name>.zip`, several become `Archive.zip` (like
+    /// Finder); a taken name gets `_1`.
+    pub fn compress(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.clear_marks();
+        let dir = self.cwd.clone();
+        let zip_name = match targets.as_slice() {
+            [one] => format!("{}.zip", file_name(one)),
+            _ => "Archive.zip".to_string(),
+        };
+        let dest = ops::unique_dest(&dir, std::ffi::OsStr::new(&zip_name));
+        let label = format!("Compressing into {}", file_name(&dest));
+        self.spawn(label, move || {
+            let errors = match zip_into(&dir, &targets, &dest) {
+                Ok(()) => Vec::new(),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dest);
+                    vec![e]
+                }
+            };
+            let ok = errors.is_empty();
+            TaskDone {
+                summary: format!("Compressed into {}", file_name(&dest)),
+                errors,
+                select: ok.then(|| dest.clone()),
+                record: ok.then(|| {
+                    Record::New(Op {
+                        label: format!("compress {}", file_name(&dest)),
+                        steps: vec![ops::Step::Create {
+                            path: dest.clone(),
+                            trashed: None,
+                        }],
+                    })
+                }),
+            }
+        });
+    }
+
     /// `u`: undo the last file operation.
     pub fn undo(&mut self) {
         match self.history.pop_undo() {
@@ -1388,6 +1430,30 @@ impl App {
 }
 
 /// Open a file with the OS default application.
+/// Zip `items` (all in `dir`) into `dest`, storing them by name so the
+/// archive holds `photos/…`, not the whole path. Symlinks stay links, and
+/// Finder's .DS_Store files are left out.
+fn zip_into(dir: &Path, items: &[PathBuf], dest: &Path) -> Result<(), String> {
+    let names: Vec<&std::ffi::OsStr> = items.iter().filter_map(|p| p.file_name()).collect();
+    let out = Command::new("zip")
+        .arg("-r")
+        .arg("-q")
+        .arg("-y")
+        .arg(dest)
+        .args(&names)
+        .args(["-x", "*.DS_Store"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run zip: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().last().unwrap_or("zip failed").to_string())
+    }
+}
+
 fn open_external(path: &Path) -> std::io::Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
         Command::new("open")
@@ -1536,6 +1602,51 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2000));
         app.poll_tasks();
         assert!(app.error.as_deref().unwrap_or("").contains("boom"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn compress_names_the_zip_after_the_item() {
+        let root = std::env::temp_dir().join(format!("fm-test-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        std::fs::write(root.join("photos/a.txt"), "a").unwrap();
+        std::fs::write(root.join("notes.txt"), "n").unwrap();
+        let mut app = App::new(root.clone());
+        let wait = |app: &mut App| {
+            while app.has_tasks() {
+                std::thread::sleep(Duration::from_millis(20));
+                app.poll_tasks();
+            }
+            app.poll_tasks();
+        };
+        let go = |app: &mut App, name: &str| {
+            let i = app.entries.iter().position(|e| e.name == name).unwrap();
+            app.select(i);
+        };
+
+        go(&mut app, "photos");
+        app.compress();
+        wait(&mut app);
+        assert!(root.join("photos.zip").is_file(), "{:?}", app.error);
+        assert_eq!(app.hovered().unwrap().name, "photos.zip");
+        // Stored as photos/a.txt, not the full path.
+        let listing = crate::archive::list(&root.join("photos.zip")).unwrap();
+        assert!(listing.items.iter().any(|it| it.path == "photos/a.txt"));
+
+        go(&mut app, "photos");
+        app.compress();
+        wait(&mut app);
+        assert!(root.join("photos_1.zip").is_file());
+
+        go(&mut app, "photos");
+        app.toggle_mark();
+        go(&mut app, "notes.txt");
+        app.toggle_mark();
+        app.compress();
+        wait(&mut app);
+        assert!(root.join("Archive.zip").is_file());
 
         std::fs::remove_dir_all(&root).unwrap();
     }

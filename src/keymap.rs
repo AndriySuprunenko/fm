@@ -135,6 +135,8 @@ pub enum Action {
     Extract,
     /// Make the hovered image the desktop picture.
     SetWallpaper,
+    /// Zip the marked / hovered items, named after the item.
+    Compress,
     /// Columns → list → grid → columns.
     CycleView,
     Places,
@@ -364,6 +366,12 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &["E"],
         action: Action::Extract,
         desc: "extract archive(s) here",
+    },
+    DefaultBinding {
+        name: "compress",
+        keys: &["gz"],
+        action: Action::Compress,
+        desc: "compress into <name>.zip (several: Archive.zip)",
     },
     DefaultBinding {
         name: "set_wallpaper",

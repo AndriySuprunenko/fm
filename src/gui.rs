@@ -159,6 +159,7 @@ fn entry_menu(resp: &egui::Response, i: usize, e: &Entry, click: &mut Option<Cli
         item(ui, "Rename…", "r", MenuCmd::Run(Action::Rename));
         item(ui, "Copy", "y", MenuCmd::Run(Action::Yank));
         item(ui, "Cut", "x", MenuCmd::Run(Action::Cut));
+        item(ui, "Compress", "gz", MenuCmd::Run(Action::Compress));
         item(ui, "Copy Path", "", MenuCmd::CopyPath);
         item(ui, "Reveal in Finder", "", MenuCmd::RevealInFinder);
         ui.separator();
@@ -917,6 +918,7 @@ impl Gui {
             Action::Redo => (0..n).for_each(|_| app.redo()),
             Action::Extract => app.extract(),
             Action::SetWallpaper => app.set_wallpaper(),
+            Action::Compress => app.compress(),
             Action::CycleView => {} // handled above
             Action::SwitchSide => {
                 if self.view == View::Split {
@@ -1632,6 +1634,7 @@ impl Gui {
             }
             "extract" => self.app.extract(),
             "wallpaper" | "background" => self.app.set_wallpaper(),
+            "compress" | "zip" => self.app.compress(),
             "sort" => match arg {
                 "reverse" | "rev" | "r" => self.app.sort_by(self.app.sort().by),
                 "default" | "all" => self.app.sort_default(),
@@ -3396,6 +3399,7 @@ impl Gui {
                             (":tabclose", "close tab"),
                             (":settings", "settings window (also ⌘,)"),
                             (":wallpaper", "set the image as desktop picture"),
+                            (":zip", "compress into <name>.zip"),
                             (":config", "edit the config file"),
                             (":source", "reload the config file"),
                             (":q", "quit"),

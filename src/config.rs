@@ -372,9 +372,9 @@ pub fn template() -> String {
 # desc = "open in VS Code"
 #
 # [[run]]
-# keys = "gz"
-# cmd  = 'zip -r archive.zip "$@"'
-# desc = "zip into archive.zip"
+# keys = "gm"
+# cmd  = 'open -a Mail "$@"'
+# desc = "attach to a new email"
 
 # Which program opens which files (Enter, l, double-click). Keys are
 # extensions ("md", or several: "jpg,png") or kinds (code, text, image,

@@ -10,6 +10,8 @@
 
 - Opening an archive (Enter or double-click on a zip, tar.gz, 7z, rar …) unpacks it right there in fm, like `E`, instead of Archive Utility unpacking it and jumping to Finder. Installers (.pkg), disk images (.iso), .jar files and comic books (.cbz) still open in their own apps, and an `[open]` entry (say `zip = "The Unarchiver"`) still wins.
 
+- **Compress (`gz`, `:zip` or the right-click menu):** zips the marked or hovered items next to them. One item is named after itself (`photos` → `photos.zip`), several become `Archive.zip`, and a taken name gets `_1`. Undo (`u`) removes the zip.
+
 ## 0.3.3
 
 - A `[[run]]` command that starts an app which keeps running (such as `kitty -1 nvim`) no longer stays in the status bar until that app quits. After a moment it counts as launched and only reports back if it fails.
