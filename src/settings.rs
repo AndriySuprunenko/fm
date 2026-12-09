@@ -446,34 +446,53 @@ impl Settings {
         let t = table(doc, "theme");
         form(ui, "theme_form", |ui| {
             let mode = str_of(t.get("mode"));
-            let mode = if mode.is_empty() { "dark".into() } else { mode };
+            let theme = crate::themes::get(&mode);
             row(ui, "Theme", |ui| {
-                if let Some(v) = choice(
-                    ui,
-                    "mode",
-                    &mode,
-                    &[("dark", "Dark"), ("light", "Light"), ("classic", "Classic")],
-                ) {
-                    set(t, "mode", v.into());
-                    changed = true;
-                }
+                egui::ComboBox::from_id_salt("mode")
+                    .selected_text(theme.label)
+                    .width(220.0)
+                    .height(420.0)
+                    .show_ui(ui, |ui| {
+                        for (i, t2) in crate::themes::THEMES.iter().enumerate() {
+                            // fm's own three first, then the presets.
+                            if i == 3 {
+                                ui.separator();
+                            }
+                            let picked = ui
+                                .add(egui::Button::selectable(t2.name == theme.name, t2.label))
+                                .on_hover_ui(|ui| swatch(ui, t2));
+                            if picked.clicked() && t2.name != theme.name {
+                                set(t, "mode", t2.name.into());
+                                // The preset's code colors come with it.
+                                remove(t, "syntax");
+                                changed = true;
+                            }
+                        }
+                    });
+                swatch(ui, theme);
             });
 
             let syntax = str_of(t.get("syntax"));
             row(ui, "Code previews", |ui| {
+                let same = format!("Same as theme ({})", theme.syntax);
                 let shown = if syntax.is_empty() {
-                    "Default"
+                    same.as_str()
                 } else {
                     syntax.as_str()
                 };
                 egui::ComboBox::from_id_salt("syntax")
                     .selected_text(shown)
                     .width(220.0)
+                    .height(420.0)
                     .show_ui(ui, |ui| {
-                        if ui.selectable_label(syntax.is_empty(), "Default").clicked() {
+                        if ui
+                            .selectable_label(syntax.is_empty(), same.as_str())
+                            .clicked()
+                        {
                             remove(t, "syntax");
                             changed = true;
                         }
+                        ui.separator();
                         for name in config::SYNTAX_THEMES {
                             if ui.selectable_label(syntax == *name, *name).clicked() {
                                 set(t, "syntax", (*name).into());
@@ -952,6 +971,28 @@ fn color_row(
         }
     });
     changed
+}
+
+/// A theme's colors as a row of dots: background, then the accents.
+fn swatch(ui: &mut Ui, theme: &crate::themes::Theme) {
+    let p = &theme.palette;
+    let colors = [
+        p.bg,
+        p.accent,
+        theme.accents[0],
+        theme.accents[2],
+        theme.accents[3],
+        theme.accents[4],
+    ];
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(14.0 * colors.len() as f32, 14.0),
+        egui::Sense::hover(),
+    );
+    for (i, c) in colors.into_iter().enumerate() {
+        let center = rect.left_center() + egui::vec2(7.0 + 14.0 * i as f32, 0.0);
+        ui.painter()
+            .circle(center, 5.5, c, egui::Stroke::new(1.0, p.border));
+    }
 }
 
 fn capitalize(s: &str) -> String {

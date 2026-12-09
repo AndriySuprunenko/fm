@@ -345,9 +345,26 @@ fn syntax_assets() -> &'static (SyntaxSet, ThemeSet) {
             // syntect's own set lacks TOML, INI, .conf and more; bat's has
             // them (and everything syntect has).
             two_face::syntax::extra_newlines(),
-            ThemeSet::load_defaults(),
+            all_themes(),
         )
     })
+}
+
+/// syntect's themes, bat's (Catppuccin, Dracula, Nord …) and the ones fm
+/// builds for its own theme presets (Tokyo Night, Kanagawa, Rosé Pine).
+fn all_themes() -> ThemeSet {
+    let mut set = ThemeSet::load_defaults();
+    let extra: ThemeSet = two_face::theme::extra().into();
+    for (name, theme) in extra.themes {
+        set.themes.entry(name).or_insert(theme);
+    }
+    for t in crate::themes::THEMES {
+        if let Some(code) = &t.code {
+            let theme = crate::themes::syntect_theme(t.syntax, code, t.palette.bg);
+            set.themes.insert(t.syntax.to_string(), theme);
+        }
+    }
+    set
 }
 
 /// The syntax to highlight a file with: by extension, then by file name
@@ -613,5 +630,48 @@ mod tests {
         };
         assert_eq!(language, None);
         assert_eq!(lines[0][0].text, "hello    world");
+    }
+
+    #[test]
+    fn every_listed_syntax_theme_exists() {
+        let (_, themes) = syntax_assets();
+        for name in crate::config::SYNTAX_THEMES {
+            assert!(themes.themes.contains_key(*name), "{name}");
+        }
+        for t in crate::themes::THEMES {
+            assert!(
+                crate::config::SYNTAX_THEMES.contains(&t.syntax),
+                "{}",
+                t.syntax
+            );
+        }
+    }
+
+    #[test]
+    fn generated_themes_color_comments() {
+        let tmp = std::env::temp_dir().join(format!("fm-test-hl-{}.rs", std::process::id()));
+        let text = "// note\n//! doc\nfn main() {}\n";
+        let Preview::Text { lines, .. } = text_preview(&tmp, text, false, "Kanagawa") else {
+            panic!("not text")
+        };
+        let first = |l: &Vec<Span>| l.iter().find(|s| !s.text.trim().is_empty()).unwrap().color;
+        assert_eq!(
+            first(&lines[0]),
+            Some([0x72, 0x71, 0x69]),
+            "{:?}",
+            lines[0]
+                .iter()
+                .map(|s| (&s.text, s.color))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            first(&lines[1]),
+            Some([0x72, 0x71, 0x69]),
+            "{:?}",
+            lines[1]
+                .iter()
+                .map(|s| (&s.text, s.color))
+                .collect::<Vec<_>>()
+        );
     }
 }

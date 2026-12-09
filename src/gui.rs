@@ -45,47 +45,23 @@ struct Colors {
 }
 
 impl Colors {
-    fn defaults(palette: Palette) -> Self {
-        let rgb = Color32::from_rgb;
-        let (dir, link, mark, yank, cut) = if !palette.dark {
-            (
-                rgb(40, 70, 190),
-                rgb(0, 130, 140),
-                rgb(190, 120, 0),
-                rgb(40, 140, 60),
-                rgb(200, 50, 50),
-            )
-        } else if palette.bg == Palette::CLASSIC.bg {
-            (
-                rgb(110, 160, 255),
-                rgb(90, 200, 200),
-                rgb(235, 175, 70),
-                rgb(120, 200, 120),
-                rgb(230, 100, 100),
-            )
-        } else {
-            (
-                rgb(159, 180, 255),
-                rgb(111, 211, 201),
-                rgb(240, 184, 102),
-                rgb(143, 209, 158),
-                rgb(240, 132, 132),
-            )
-        };
+    /// A theme preset's colors, before `[theme]` changes any of them.
+    fn defaults(theme: &crate::themes::Theme) -> Self {
+        let [dir, link, mark, yank, cut] = theme.accents;
         Self {
-            palette,
+            palette: theme.palette,
             dir,
             link,
             mark,
             yank,
             cut,
-            icons: Kind::ALL.map(|k| k.default_color(palette.dark)),
+            icons: theme.icons,
         }
     }
 
     fn from_config(t: &ThemeConfig) -> Self {
-        let palette = Palette::named(t.mode.as_deref().unwrap_or("dark"));
-        let d = Self::defaults(palette);
+        let d = Self::defaults(crate::themes::get(t.mode.as_deref().unwrap_or("dark")));
+        let palette = d.palette;
         let pick = |v: Option<&String>, default: Color32| {
             v.and_then(|s| config::parse_color(s).ok())
                 .map_or(default, |[r, g, b]| Color32::from_rgb(r, g, b))
@@ -425,7 +401,7 @@ impl Gui {
             app,
             mode: Mode::Normal,
             keys: KeyParser::default(),
-            colors: Colors::defaults(Palette::DARK),
+            colors: Colors::defaults(&crate::themes::THEMES[0]),
             ratios: [1.0, 4.0, 3.0],
             config_editor: None,
             config_warnings: Vec::new(),
@@ -522,11 +498,7 @@ impl Gui {
             .with_defaults();
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
-        let default_syntax = if light {
-            "InspiredGitHub"
-        } else {
-            crate::preview::DEFAULT_SYNTAX_THEME
-        };
+        let default_syntax = crate::themes::get(&self.theme_mode).syntax;
         self.app
             .set_syntax_theme(cfg.theme.syntax.as_deref().unwrap_or(default_syntax));
 
@@ -617,7 +589,7 @@ impl Gui {
         let Some(settings) = &mut self.settings else {
             return;
         };
-        let d = Colors::defaults(Palette::named(&self.theme_mode));
+        let d = Colors::defaults(crate::themes::get(&self.theme_mode));
         let defaults = crate::settings::ColorDefaults {
             accents: [d.dir, d.link, d.mark, d.yank, d.cut],
             icons: d.icons,

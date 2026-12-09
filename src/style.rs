@@ -25,21 +25,11 @@ pub struct Palette {
     pub hover: Color32,
 }
 
-pub const THEMES: [&str; 3] = ["dark", "light", "classic"];
-
 const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 impl Palette {
-    pub fn named(name: &str) -> Self {
-        match name {
-            "light" => Self::LIGHT,
-            "classic" => Self::CLASSIC,
-            _ => Self::DARK,
-        }
-    }
-
     /// Ink blue with a periwinkle accent (the default).
     pub const DARK: Self = Self {
         dark: true,
@@ -218,22 +208,6 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         KIND_NAMES[self as usize]
-    }
-
-    /// Default icon colors, chosen to read well on the theme's background.
-    pub fn default_color(self, dark: bool) -> Color32 {
-        let (d, l) = match self {
-            Kind::Folder => (0x8fa8ff, 0x4b63d8),
-            Kind::Code => (0xf0a35e, 0xc8691a),
-            Kind::Text => (0xc5cbe0, 0x6c7189),
-            Kind::Image => (0xd38be3, 0x9b46b0),
-            Kind::Video => (0xec8585, 0xc23d3d),
-            Kind::Audio => (0x6fd3c9, 0x14897d),
-            Kind::Archive => (0xe6c66a, 0xa88310),
-            Kind::Data => (0x8fd19e, 0x2f8a46),
-            Kind::Other => (0x7d849c, 0x8a90a8),
-        };
-        hex(if dark { d } else { l })
     }
 
     /// For the details card: "Folder", "PNG image", "ZIP archive" …

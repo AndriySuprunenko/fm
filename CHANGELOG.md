@@ -12,6 +12,9 @@
 
 - **Compress (`gz`, `:zip` or the right-click menu):** zips the marked or hovered items next to them. One item is named after itself (`photos` → `photos.zip`), several become `Archive.zip`, and a taken name gets `_1`. Undo (`u`) removes the zip.
 
+- **Theme presets:** Tokyo Night, Catppuccin Mocha / Macchiato / Latte, Kanagawa, Rosé Pine / Rosé Pine Dawn, Gruvbox dark / light, Nord, Dracula, One Dark and Solarized dark / light, next to fm's own dark, light and classic. A preset colors the window, folders, links, marks, file icons and code previews; set `theme.mode` or pick one in Settings, which shows a swatch of each. Code previews also gain bat's themes (Catppuccin, Dracula, Nord, Gruvbox, One Half, Monokai …), and Tokyo Night, Kanagawa and Rosé Pine get matching code themes made from their own colors.
+- `fm path/to/file` opens the file's folder with the file selected (it used to fail with "Not a directory").
+
 ## 0.3.3
 
 - A `[[run]]` command that starts an app which keeps running (such as `kitty -1 nvim`) no longer stays in the status bar until that app quits. After a moment it counts as launched and only reports back if it fails.

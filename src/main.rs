@@ -16,6 +16,7 @@ mod places;
 mod preview;
 mod settings;
 mod style;
+mod themes;
 mod thumbs;
 mod undo;
 mod watch;
@@ -47,6 +48,16 @@ fn main() -> Result<()> {
             .unwrap_or_else(|| PathBuf::from("/")),
     };
     let start = start.canonicalize()?;
+    // `fm some/file.rs` opens its folder with the file under the cursor.
+    let (start, select) = if start.is_dir() {
+        (start, None)
+    } else {
+        let parent = start
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/".into());
+        (parent, Some(start))
+    };
 
     let (cfg, _) = config::load(); // warnings are shown once the window is up
     let mut viewport = egui::ViewportBuilder::default()
@@ -82,7 +93,13 @@ fn main() -> Result<()> {
     eframe::run_native(
         "fm",
         options,
-        Box::new(move |cc| Ok(Box::new(Gui::new(App::new(start), cc.egui_ctx.clone())))),
+        Box::new(move |cc| {
+            let mut app = App::new(start);
+            if let Some(file) = select {
+                app.reveal(&file);
+            }
+            Ok(Box::new(Gui::new(app, cc.egui_ctx.clone())))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }

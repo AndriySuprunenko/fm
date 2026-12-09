@@ -33,9 +33,13 @@ not a terminal app. You never need the mouse, but it still works.
   Previews load in the background and are cached. A details card under
   the preview shows the type, size, pixel size or line count, date and
   permissions.
-- **Looks:** an ink-blue dark theme, a light theme and the original grey
-  "classic" one, with rounded rows, colored icons by file type, and free disk
-  space in the status bar.
+- **Themes:** 17 presets that color the whole app, folders, file icons and
+  code previews to match: fm's own dark, light and classic, Tokyo Night,
+  Catppuccin (Mocha, Macchiato, Latte), Kanagawa, Rosé Pine (and Dawn),
+  Gruvbox (dark, light), Nord, Dracula, One Dark and Solarized (dark,
+  light). Pick one in Settings (`⌘,`) or with `theme.mode` in the config.
+
+  ![All theme presets](docs/screenshots/themes.jpg)
 - **Three views (`\`):** columns (parent / current / preview), where the
   current folder also shows Modified, Size (item counts for folders) and
   Kind as the pane gets wider; a grid of icons with thumbnails for
@@ -205,7 +209,7 @@ view = "split"          # or "grid"; first-run view, then fm remembers yours
 left_pane = "parent"    # parent folder instead of the Places sidebar
 
 [theme]
-mode = "dark"           # or "light", or "classic"
+mode = "tokyo-night"    # a preset: dark, light, catppuccin-mocha, kanagawa, rose-pine …
 syntax = "base16-ocean.dark"
 dir = "#9fb4ff"
 opacity = 0.85          # see-through window…

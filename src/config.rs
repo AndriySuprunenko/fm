@@ -131,13 +131,37 @@ pub struct RunConfig {
     pub desc: Option<String>,
 }
 
-/// Syntax themes bundled with syntect.
+/// Syntax themes for code previews: syntect's own, bat's (via two-face)
+/// and the ones fm builds for its theme presets (see `themes`).
 pub const SYNTAX_THEMES: &[&str] = &[
     "base16-ocean.dark",
     "base16-eighties.dark",
     "base16-mocha.dark",
     "base16-ocean.light",
     "InspiredGitHub",
+    "GitHub",
+    "Tokyo Night",
+    "Catppuccin Mocha",
+    "Catppuccin Macchiato",
+    "Catppuccin Frappe",
+    "Catppuccin Latte",
+    "Kanagawa",
+    "Rosé Pine",
+    "Rosé Pine Dawn",
+    "gruvbox-dark",
+    "gruvbox-light",
+    "Nord",
+    "Dracula",
+    "OneHalfDark",
+    "OneHalfLight",
+    "TwoDark",
+    "Monokai Extended",
+    "Monokai Extended Light",
+    "Sublime Snazzy",
+    "Coldark-Dark",
+    "Coldark-Cold",
+    "DarkNeon",
+    "zenburn",
     "Solarized (dark)",
     "Solarized (light)",
 ];
@@ -199,10 +223,11 @@ impl Config {
             }
         }
         if let Some(mode) = &t.mode {
-            if !crate::style::THEMES.contains(&mode.as_str()) {
+            if !crate::themes::exists(mode) {
+                let names: Vec<&str> = crate::themes::THEMES.iter().map(|t| t.name).collect();
                 w.push(format!(
                     "theme.mode: expected one of {}, got {mode:?}",
-                    crate::style::THEMES.join(", ")
+                    names.join(", ")
                 ));
             }
         }
@@ -314,10 +339,15 @@ pub fn template() -> String {
 #                                  # \\ switches; fm remembers the last one
 
 [theme]
-# mode = "dark"             # or "light", or "classic" (the original grey look)
-# opacity = 1.0             # window background, 0.2 (see-through) to 1.0
+# mode = "dark"             # a theme preset: window, folder, icon and code colors
+"##,
+    );
+    let names: Vec<&str> = crate::themes::THEMES.iter().map(|t| t.name).collect();
+    out.push_str(&format!("#   themes: {}\n", names.join(", ")));
+    out.push_str(
+        r##"# opacity = 1.0             # window background, 0.2 (see-through) to 1.0
 # blur = 0                  # blur what's behind a see-through window, 0 - 64
-# syntax = "base16-ocean.dark"
+# syntax = "base16-ocean.dark"  # code previews; the theme's own by default
 "##,
     );
     out.push_str(&format!(
