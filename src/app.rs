@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::bookmarks::{self, Bookmark, Bookmarks};
 use crate::fs::{self, Entry};
@@ -62,6 +62,17 @@ struct Task {
     /// Copies and moves report progress and can be cancelled.
     progress: Option<Arc<ops::Progress>>,
     started: Instant,
+    /// Shell commands still running after this long are taken to be apps
+    /// that were launched (an editor, a terminal): they leave the status
+    /// bar and only report back if they fail.
+    detach_after: Option<Duration>,
+}
+
+impl Task {
+    fn detached(&self) -> bool {
+        self.detach_after
+            .is_some_and(|d| self.started.elapsed() >= d)
+    }
 }
 
 /// What the status bar shows for a running task.
@@ -1066,7 +1077,7 @@ impl App {
     pub fn run_shell(&mut self, cmd: String, desc: String) {
         let targets = self.targets();
         let cwd = self.cwd.clone();
-        self.spawn(desc.clone(), move || {
+        self.spawn_detachable(desc.clone(), move || {
             let output = Command::new("sh")
                 .arg("-c")
                 .arg(&cmd)
@@ -1074,6 +1085,8 @@ impl App {
                 .args(&targets)
                 .current_dir(&cwd)
                 .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
                 .output();
             let errors = match output {
                 Err(e) => vec![format!("cannot run: {e}")],
@@ -1226,6 +1239,15 @@ impl App {
         self.spawn_task(label, None, job);
     }
 
+    /// Like `spawn`, for jobs that may be long-lived apps rather than work
+    /// to wait for (see `Task::detach_after`).
+    fn spawn_detachable(&mut self, label: String, job: impl FnOnce() -> TaskDone + Send + 'static) {
+        self.spawn_task(label, None, job);
+        if let Some(t) = self.tasks.last_mut() {
+            t.detach_after = Some(Duration::from_millis(1500));
+        }
+    }
+
     fn spawn_task(
         &mut self,
         label: String,
@@ -1241,11 +1263,12 @@ impl App {
             rx,
             progress,
             started: Instant::now(),
+            detach_after: None,
         });
     }
 
     pub fn task_infos(&self) -> impl Iterator<Item = TaskInfo<'_>> {
-        self.tasks.iter().map(|t| {
+        self.tasks.iter().filter(|t| !t.detached()).map(|t| {
             let bytes = t.progress.as_ref().map(|p| {
                 let (done, total) = p.bytes();
                 let secs = t.started.elapsed().as_secs_f64();
@@ -1278,7 +1301,7 @@ impl App {
     }
 
     pub fn has_tasks(&self) -> bool {
-        !self.tasks.is_empty()
+        self.tasks.iter().any(|t| !t.detached())
     }
 
     /// Collect finished tasks. Returns true if any finished (UI changed).
@@ -1286,7 +1309,10 @@ impl App {
         let mut finished = Vec::new();
         self.tasks.retain(|t| match t.rx.try_recv() {
             Ok(done) => {
-                finished.push(done);
+                // A launched app that quit fine needs no message hours later.
+                if !(t.detached() && done.errors.is_empty()) {
+                    finished.push(done);
+                }
                 false
             }
             Err(TryRecvError::Empty) => true,
@@ -1446,6 +1472,39 @@ mod tests {
         assert!(app.close_tab());
         assert_eq!((app.active_tab, app.cwd.clone()), (0, a));
         assert!(!app.close_tab()); // can't close the last tab
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn launched_apps_leave_the_status_bar() {
+        let root = std::env::temp_dir().join(format!("fm-test-run-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = App::new(root.clone());
+
+        // Quick commands report back as before.
+        app.run_shell("true".into(), "quick".into());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(app.poll_tasks());
+        assert_eq!(app.message.as_deref(), Some("Ran: quick"));
+
+        // One that keeps running (like `kitty -1 nvim`) is dropped from the
+        // status bar, and its later quiet exit shows nothing.
+        app.message = None;
+        app.run_shell("sleep 2".into(), "app".into());
+        assert!(app.has_tasks());
+        std::thread::sleep(Duration::from_millis(1600));
+        assert!(!app.has_tasks());
+        assert_eq!(app.task_infos().count(), 0);
+        std::thread::sleep(Duration::from_millis(700));
+        app.poll_tasks();
+        assert!(app.message.is_none());
+
+        // But a launched app that fails still says so.
+        app.run_shell("sleep 1.6; echo boom >&2; exit 3".into(), "bad".into());
+        std::thread::sleep(Duration::from_millis(2000));
+        app.poll_tasks();
+        assert!(app.error.as_deref().unwrap_or("").contains("boom"));
 
         std::fs::remove_dir_all(&root).unwrap();
     }

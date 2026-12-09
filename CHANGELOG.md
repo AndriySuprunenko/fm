@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A `[[run]]` command that starts an app that keeps running (such as
+  `kitty -1 nvim`) no longer stays in the status bar until that app quits.
+  After a moment it is treated as launched; it only reports back if it fails.
+
 ## 0.3.2
 
 - **Drag files out** to other apps (macOS): drag files out of fm's window and drop them on Finder, the Desktop, Mail, a browser's upload box or an editor. The other app gets copies.
