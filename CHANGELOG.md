@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Settings window** (`⌘,`, `:settings` or the gear at the right of the path bar): General, Appearance, Open with, Commands and Keys tabs. Changes apply right away and are written to `config.toml` in place, keeping your comments and the commented-out template lines.
+- The help (`?`) and Settings windows scroll with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b`, `gg` / `G` (and the arrow, Page and Home / End keys).
 
 ## 0.3.3
 

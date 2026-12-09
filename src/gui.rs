@@ -258,6 +258,9 @@ pub struct Gui {
     show_help: bool,
     /// The Settings window, while it's open.
     settings: Option<crate::settings::Settings>,
+    /// j / k / Ctrl-d … typed in the help or Settings window: how far to
+    /// scroll it on the next frame (egui's sign: positive moves up).
+    overlay_scroll: f32,
     /// `theme.mode`, for the Settings window's default colors.
     theme_mode: String,
     /// Set after navigation so the hovered row is scrolled into view.
@@ -389,6 +392,7 @@ impl Gui {
             search_origin: 0,
             show_help: false,
             settings: None,
+            overlay_scroll: 0.0,
             theme_mode: String::new(),
             scroll_to_cursor: true,
             page_rows: 20,
@@ -565,6 +569,7 @@ impl Gui {
             accents: [d.dir, d.link, d.mark, d.yank, d.cut],
             icons: d.icons,
         };
+        settings.scroll = std::mem::take(&mut self.overlay_scroll);
         let out = settings.show(
             ctx,
             &defaults,
@@ -619,12 +624,16 @@ impl Gui {
             let typing = ctx.memory(|m| m.focused().is_some());
             if token == "<Esc>" && !typing {
                 self.close_settings(ctx);
+            } else if let (false, Some(dy)) = (typing, scroll_key(token, ctx)) {
+                self.overlay_scroll += dy;
             }
             return;
         }
         if self.show_help {
             if matches!(token, "<Esc>" | "?" | "q") {
                 self.show_help = false;
+            } else if let Some(dy) = scroll_key(token, ctx) {
+                self.overlay_scroll += dy;
             }
             return;
         }
@@ -3260,7 +3269,7 @@ impl Gui {
         }
     }
 
-    fn help(&self, ctx: &Context) {
+    fn help(&mut self, ctx: &Context) {
         if !self.show_help {
             return;
         }
@@ -3270,7 +3279,11 @@ impl Gui {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                let scroll = std::mem::take(&mut self.overlay_scroll);
                 ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                    if scroll != 0.0 {
+                        ui.scroll_with_delta(egui::vec2(0.0, scroll));
+                    }
                     egui::Grid::new("help_grid").striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
                         for b in &self.keys.keymap().bindings {
                             if b.keys.is_empty() {
@@ -3301,7 +3314,7 @@ impl Gui {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Counts work like vim: 5j, 10G, 3gg.  Esc or ? closes.").weak());
+                    ui.label(RichText::new("Counts work like vim: 5j, 10G, 3gg.  Here j / k, Ctrl-d / Ctrl-u, gg / G scroll; Esc or ? closes.").weak());
                     ui.label(
                         RichText::new("In prompts: ←/→, C-a/C-e home/end, C-w delete word, C-u clear to start.")
                             .weak(),
@@ -3317,6 +3330,25 @@ impl Gui {
                 });
             });
     }
+}
+
+/// Vim-style scrolling for the help and Settings windows: how far a key
+/// scrolls them, in egui's sign (positive moves the content down, i.e.
+/// scrolls up). `gg` / `G` go to the top / bottom.
+fn scroll_key(token: &str, ctx: &Context) -> Option<f32> {
+    let page = (ctx.content_rect().height() - 200.0).max(200.0);
+    let far = 1.0e6;
+    Some(match token {
+        "j" | "<Down>" => -ROW_HEIGHT * 2.0,
+        "k" | "<Up>" => ROW_HEIGHT * 2.0,
+        "<C-d>" => -page / 2.0,
+        "<C-u>" => page / 2.0,
+        "<C-f>" | "<PageDown>" | "<Space>" => -page,
+        "<C-b>" | "<PageUp>" => page,
+        "g" | "<Home>" => far,
+        "G" | "<End>" => -far,
+        _ => return None,
+    })
 }
 
 /// Turn this frame's input events into key tokens: printable characters

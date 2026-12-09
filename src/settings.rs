@@ -70,6 +70,8 @@ pub struct Settings {
     editor: String,
     /// A write failed.
     error: Option<String>,
+    /// Keys typed to scroll the page (j / k …), set by the caller each frame.
+    pub scroll: f32,
 }
 
 /// What the window asks the rest of fm to do.
@@ -103,6 +105,7 @@ impl Settings {
             key_rows: Vec::new(),
             editor: String::new(),
             error: None,
+            scroll: 0.0,
         };
         s.reload();
         s
@@ -223,12 +226,17 @@ impl Settings {
                     .min_scrolled_height(body_h)
                     .max_height(body_h)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.tab {
-                        Tab::General => self.general_tab(ui),
-                        Tab::Appearance => self.appearance_tab(ui, defaults),
-                        Tab::OpenWith => self.open_tab(ui),
-                        Tab::Commands => self.commands_tab(ui),
-                        Tab::Keys => self.keys_tab(ui, accent),
+                    .show(ui, |ui| {
+                        if self.scroll != 0.0 {
+                            ui.scroll_with_delta(egui::vec2(0.0, self.scroll));
+                        }
+                        match self.tab {
+                            Tab::General => self.general_tab(ui),
+                            Tab::Appearance => self.appearance_tab(ui, defaults),
+                            Tab::OpenWith => self.open_tab(ui),
+                            Tab::Commands => self.commands_tab(ui),
+                            Tab::Keys => self.keys_tab(ui, accent),
+                        }
                     });
                 ui.separator();
                 if let Some(e) = &self.error {
