@@ -1,18 +1,14 @@
 # Changelog
 
-## Unreleased
-
-- **Settings window** (`⌘,`, `:settings` or the gear at the right of the path bar): General, Appearance, Open with, Commands and Keys tabs. Changes apply right away and are written to `config.toml` in place, keeping your comments and the commented-out template lines.
-- The help (`?`) and Settings windows scroll with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b`, `gg` / `G` (and the arrow, Page and Home / End keys).
-
-- **Right-click menu** on files and folders: Open, Quick Look, Rename, Copy, Cut, Copy Path, Reveal in Finder, Move to Trash, and for images **Set as Desktop Picture** (also `:wallpaper`, or bind `set_wallpaper` to a key).
-- Word, Excel and PowerPoint files open in **Microsoft Office** when it's installed, instead of whatever macOS picks (often Pages or TextEdit). An `[open]` entry for the extension still wins.
-
-- Opening an archive (Enter or double-click on a zip, tar.gz, 7z, rar …) unpacks it right there in fm, like `E`, instead of Archive Utility unpacking it and jumping to Finder. Installers (.pkg), disk images (.iso), .jar files and comic books (.cbz) still open in their own apps, and an `[open]` entry (say `zip = "The Unarchiver"`) still wins.
-
-- **Compress (`gz`, `:zip` or the right-click menu):** zips the marked or hovered items next to them. One item is named after itself (`photos` → `photos.zip`), several become `Archive.zip`, and a taken name gets `_1`. Undo (`u`) removes the zip.
+## 0.4.0
 
 - **Theme presets:** Tokyo Night, Catppuccin Mocha / Macchiato / Latte, Kanagawa, Rosé Pine / Rosé Pine Dawn, Gruvbox dark / light, Nord, Dracula, One Dark and Solarized dark / light, next to fm's own dark, light and classic. A preset colors the window, folders, links, marks, file icons and code previews; set `theme.mode` or pick one in Settings, which shows a swatch of each. Code previews also gain bat's themes (Catppuccin, Dracula, Nord, Gruvbox, One Half, Monokai …), and Tokyo Night, Kanagawa and Rosé Pine get matching code themes made from their own colors.
+- **Settings window** (`⌘,`, `:settings` or the gear at the right of the path bar): General, Appearance, Open with, Commands and Keys tabs. Changes apply right away and are written to `config.toml` in place, keeping your comments and the commented-out template lines.
+- **Right-click menu** on files and folders: Open, Quick Look, Rename, Copy, Cut, Copy Path, Reveal in Finder, Move to Trash, and for images **Set as Desktop Picture** (also `:wallpaper`, or bind `set_wallpaper` to a key).
+- **Compress (`gz`, `:zip` or the right-click menu):** zips the marked or hovered items next to them. One item is named after itself (`photos` → `photos.zip`), several become `Archive.zip`, and a taken name gets `_1`. Undo (`u`) removes the zip.
+- Opening an archive (Enter or double-click on a zip, tar.gz, 7z, rar …) unpacks it right there in fm, like `E`, instead of Archive Utility unpacking it and jumping to Finder. Installers (.pkg), disk images (.iso), .jar files and comic books (.cbz) still open in their own apps, and an `[open]` entry (say `zip = "The Unarchiver"`) still wins.
+- Word, Excel and PowerPoint files open in **Microsoft Office** when it's installed, instead of whatever macOS picks (often Pages or TextEdit). An `[open]` entry for the extension still wins.
+- The help (`?`) and Settings windows scroll with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b`, `gg` / `G` (and the arrow, Page and Home / End keys).
 - `fm path/to/file` opens the file's folder with the file selected (it used to fail with "Not a directory").
 
 ## 0.3.3
