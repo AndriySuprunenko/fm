@@ -184,6 +184,11 @@ Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:settings` (the Settings window, also `⌘,`), `:wallpaper` (set the image as desktop picture), `:zip` (compress), `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
+The `:` line suggests commands as you type: `Tab` / `Shift-Tab` pick one, and
+folders, sort orders and views complete too (`:cd ~/Dev` + `Tab`). `↑` / `↓`
+(or `Ctrl-p` / `Ctrl-n`) recall earlier commands that start with what you typed,
+like vim; `/` searches have their own history. Both are kept across restarts.
+
 The mouse works too: click to select, double-click to open, use the
 sidebar / back / forward / up buttons left of the path bar, the gear for
 Settings, click a path

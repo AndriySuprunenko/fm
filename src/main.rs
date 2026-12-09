@@ -1,6 +1,7 @@
 mod app;
 mod archive;
 mod bookmarks;
+mod cmdline;
 mod config;
 mod finder;
 mod fs;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Command line completion and history:** `:` suggests commands as you type, with a short description of each; `Tab` / `Shift-Tab` pick one. Arguments complete too: folders for `:cd` and `:tabnew`, the orders for `:sort`, the views for `:view`. `↑` / `↓` (or `Ctrl-p` / `Ctrl-n`) recall earlier commands starting with what you typed, like vim, and `/` searches get the same. Both histories are saved in `~/.local/share/fm/`.
+
 ## 0.4.0
 
 - **Theme presets:** Tokyo Night, Catppuccin Mocha / Macchiato / Latte, Kanagawa, Rosé Pine / Rosé Pine Dawn, Gruvbox dark / light, Nord, Dracula, One Dark and Solarized dark / light, next to fm's own dark, light and classic. A preset colors the window, folders, links, marks, file icons and code previews; set `theme.mode` or pick one in Settings, which shows a swatch of each. Code previews also gain bat's themes (Catppuccin, Dracula, Nord, Gruvbox, One Half, Monokai …), and Tokyo Night, Kanagawa and Rosé Pine get matching code themes made from their own colors.

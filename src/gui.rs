@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 
 use crate::app::App;
+use crate::cmdline;
 use crate::config::{self, Config, ThemeConfig};
 use crate::finder::{self, Finder};
 use crate::fs::{Entry, human_size};
@@ -267,6 +268,10 @@ pub struct Gui {
     config_checked: Instant,
     /// Text typed in Search / Command / Rename / Create mode.
     line: LineEdit,
+    /// Tab completion for the `:` line.
+    completion: Option<cmdline::Completion>,
+    cmd_history: cmdline::History,
+    search_history: cmdline::History,
     /// What `d` / `D` will act on once confirmed.
     confirm_targets: Vec<PathBuf>,
     bulk: Option<BulkEdit>,
@@ -408,6 +413,9 @@ impl Gui {
             config_stamp: config_stamp(),
             config_checked: Instant::now(),
             line: LineEdit::default(),
+            completion: None,
+            cmd_history: cmdline::History::load("cmd_history"),
+            search_history: cmdline::History::load("search_history"),
             confirm_targets: Vec::new(),
             bulk: None,
             preview_texture: None,
@@ -964,10 +972,37 @@ impl Gui {
             }
             "<CR>" => return self.submit_line(ctx),
             "<Tab>" if self.mode == Mode::GoTo => return self.complete_path(),
+            "<Tab>" | "<S-Tab>" if self.mode == Mode::Command => {
+                return self.tab_complete(if token == "<Tab>" { 1 } else { -1 });
+            }
+            "<Up>" | "<C-p>" | "<Down>" | "<C-n>"
+                if matches!(self.mode, Mode::Command | Mode::Search) =>
+            {
+                let history = if self.mode == Mode::Command {
+                    &mut self.cmd_history
+                } else {
+                    &mut self.search_history
+                };
+                let recalled = if matches!(token, "<Up>" | "<C-p>") {
+                    history.older(self.line.text())
+                } else {
+                    history.newer()
+                };
+                if let Some(text) = recalled {
+                    let n = text.chars().count();
+                    self.line.set(&text, n);
+                }
+                self.completion = None;
+            }
             t => {
                 self.line.handle(t);
+                self.cmd_history.reset();
+                self.search_history.reset();
                 if self.mode == Mode::GoTo {
                     self.app.message = None; // old completion matches
+                }
+                if self.mode == Mode::Command {
+                    self.update_completion(false);
                 }
             }
         }
@@ -976,6 +1011,35 @@ impl Gui {
             let target = self.app.find(self.line.text(), self.search_origin, true);
             self.app.select(target.unwrap_or(self.search_origin));
             self.scroll_to_cursor = true;
+        }
+    }
+
+    /// What can complete the `:` line now (shown as you type).
+    fn update_completion(&mut self, forced: bool) {
+        self.completion = cmdline::complete(
+            self.line.text(),
+            &self.app.cwd,
+            self.app.show_hidden,
+            forced,
+        );
+    }
+
+    /// Tab / Shift-Tab on the `:` line: put the next match in the line. A
+    /// single match is taken at once, and a folder then lists what's in it.
+    fn tab_complete(&mut self, step: isize) {
+        if self.completion.is_none() {
+            self.update_completion(true);
+        }
+        let Some(c) = &mut self.completion else {
+            return;
+        };
+        let single = c.items.len() == 1;
+        if let Some(text) = c.step(self.line.text(), step) {
+            let n = text.chars().count();
+            self.line.set(&text, n);
+        }
+        if single {
+            self.update_completion(false);
         }
     }
 
@@ -1060,6 +1124,12 @@ impl Gui {
     fn submit_line(&mut self, ctx: &Context) {
         let text = self.line.take();
         let mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        self.completion = None;
+        match mode {
+            Mode::Command => self.cmd_history.push(&text),
+            Mode::Search => self.search_history.push(&text),
+            _ => {}
+        }
         match mode {
             Mode::Search if !text.is_empty() => {
                 if self.app.find(&text, self.search_origin, true).is_none() {
@@ -1535,6 +1605,9 @@ impl Gui {
             self.scroll_to_cursor = true;
         }
         self.line.clear();
+        self.completion = None;
+        self.cmd_history.reset();
+        self.search_history.reset();
         self.mode = Mode::Normal;
     }
 
@@ -3233,6 +3306,54 @@ impl Gui {
             });
     }
 
+    /// Matches for the `:` line, above the status bar. Tab / Shift-Tab
+    /// move through them.
+    fn completion_popup(&self, ctx: &Context) {
+        let Some(c) = self
+            .completion
+            .as_ref()
+            .filter(|_| self.mode == Mode::Command)
+        else {
+            return;
+        };
+        const ROWS: usize = 10;
+        let first = c
+            .selected
+            .map_or(0, |s| s.saturating_sub(ROWS - 1))
+            .min(c.items.len().saturating_sub(ROWS));
+        egui::Area::new(egui::Id::unique("cmd_completion"))
+            .anchor(Align2::LEFT_BOTTOM, [12.0, -36.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    egui::Grid::new("cmd_completion_grid")
+                        .spacing([20.0, 3.0])
+                        .show(ui, |ui| {
+                            for (i, item) in c.items.iter().enumerate().skip(first).take(ROWS) {
+                                let mut name = RichText::new(&item.label).monospace();
+                                if c.selected == Some(i) {
+                                    name = name
+                                        .strong()
+                                        .color(Color32::BLACK)
+                                        .background_color(self.colors.palette.accent);
+                                } else {
+                                    name = name.color(self.colors.dir);
+                                }
+                                ui.label(name);
+                                ui.label(RichText::new(item.desc).weak());
+                                ui.end_row();
+                            }
+                        });
+                    let more = c.items.len().saturating_sub(ROWS);
+                    let hint = if more > 0 {
+                        format!("Tab / S-Tab  choose    ({} more)", more)
+                    } else {
+                        "Tab / S-Tab  choose".to_string()
+                    };
+                    ui.label(RichText::new(hint).small().weak());
+                });
+            });
+    }
+
     /// Modal listing what `d` / `D` is about to remove.
     fn confirm_dialog(&self, ctx: &Context) {
         let Mode::Confirm(kind) = self.mode else {
@@ -3384,7 +3505,7 @@ impl Gui {
                     ui.add_space(8.0);
                     ui.label(RichText::new("Counts work like vim: 5j, 10G, 3gg.  Here j / k, Ctrl-d / Ctrl-u, gg / G scroll; Esc or ? closes.").weak());
                     ui.label(
-                        RichText::new("In prompts: ←/→, C-a/C-e home/end, C-w delete word, C-u clear to start.")
+                        RichText::new("In prompts: ←/→, C-a/C-e home/end, C-w delete word, C-u clear to start. In : and /, ↑/↓ recall earlier lines; in :, Tab / S-Tab complete.")
                             .weak(),
                     );
                     ui.label(RichText::new(format!("Config: {}", tilde(&config::path()))).weak());
@@ -4400,6 +4521,7 @@ impl eframe::App for Gui {
         self.handle_drops(&ctx);
         clicks.extend(self.quick_look(&ctx));
         self.which_key(&ctx);
+        self.completion_popup(&ctx);
         self.confirm_dialog(&ctx);
         self.bulk_dialog(&ctx);
         self.finder_popup(&ctx);
