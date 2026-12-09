@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `Tab` on the `:` line completes **file names** too, not only folders (folders are listed first). `:cd` to a file opens its folder with the file selected.
+- **`:e <file>`** (also `:open`, `:edit`) opens a file the way `Enter` does: its `[open]` app, unpacking an archive, or the default app. A folder is opened in fm.
+- `Tab` in the path bar (`Ctrl-L`) completes file names too.
+
 ## 0.4.1
 
 - **Command line completion and history:** `:` suggests commands as you type, with a short description of each; `Tab` / `Shift-Tab` pick one. Arguments complete too: folders for `:cd` and `:tabnew`, the orders for `:sort`, the views for `:view`. `↑` / `↓` (or `Ctrl-p` / `Ctrl-n`) recall earlier commands starting with what you typed, like vim, and `/` searches get the same. Both histories are saved in `~/.local/share/fm/`.

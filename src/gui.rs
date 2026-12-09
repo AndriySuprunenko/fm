@@ -1085,10 +1085,17 @@ impl Gui {
         };
         let lower = prefix.to_lowercase();
         let show_hidden = self.app.show_hidden || prefix.starts_with('.');
+        // Folders end in `/`, so the next Tab goes on into them.
         let mut names: Vec<String> = rd
             .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() {
+                    format!("{name}/")
+                } else {
+                    name
+                }
+            })
             .filter(|n| {
                 n.to_lowercase().starts_with(&lower) && (show_hidden || !n.starts_with('.'))
             })
@@ -1096,7 +1103,7 @@ impl Gui {
         names.sort();
         let completed = match names.as_slice() {
             [] => return,
-            [one] => format!("{one}/"),
+            [one] => one.clone(),
             many => {
                 // The longest start they all share (keeping the typed case
                 // when they differ only in case).
@@ -1624,7 +1631,26 @@ impl Gui {
                 } else {
                     self.expand_path(arg)
                 };
-                self.app.cd_checked(target.canonicalize().unwrap_or(target));
+                let target = target.canonicalize().unwrap_or(target);
+                if target.is_file() {
+                    self.app.reveal(&target); // its folder, with the file selected
+                } else {
+                    self.app.cd_checked(target);
+                }
+            }
+            "open" | "e" | "edit" => {
+                if arg.is_empty() {
+                    self.app.enter();
+                } else {
+                    let target = self.expand_path(arg);
+                    let target = target.canonicalize().unwrap_or(target);
+                    if target.exists() {
+                        let is_dir = target.is_dir();
+                        self.app.open_path(target, is_dir);
+                    } else {
+                        self.app.error = Some(format!("no such file or folder: {arg}"));
+                    }
+                }
             }
             "hidden" => self.app.toggle_hidden(),
             "tabnew" | "tabe" => {
@@ -3142,10 +3168,8 @@ impl Gui {
                     }
                     None => {
                         ui.label(
-                            RichText::new(
-                                "Enter  go    Tab  complete a folder name    Esc  cancel",
-                            )
-                            .weak(),
+                            RichText::new("Enter  go    Tab  complete a name    Esc  cancel")
+                                .weak(),
                         );
                     }
                 },

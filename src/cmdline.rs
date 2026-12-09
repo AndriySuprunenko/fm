@@ -4,7 +4,12 @@ use std::path::{Path, PathBuf};
 
 /// Commands offered by completion: name, other names, what it does.
 pub const COMMANDS: &[(&str, &[&str], &str)] = &[
-    ("cd", &[], "go to a folder"),
+    ("cd", &[], "go to a folder (a file: its folder)"),
+    (
+        "open",
+        &["e", "edit"],
+        "open a file in its app, or a folder",
+    ),
     ("tabnew", &["tabe"], "open a new tab, here or at a path"),
     ("tabclose", &["tabc"], "close the tab"),
     ("hidden", &[], "show / hide hidden files"),
@@ -126,7 +131,8 @@ pub fn complete(line: &str, cwd: &Path, show_hidden: bool, forced: bool) -> Opti
             .collect()
     };
     let items = match cmd {
-        "cd" | "tabnew" | "tabe" => folders(arg, cwd, show_hidden),
+        "cd" | "open" | "e" | "edit" => paths(arg, cwd, show_hidden, true),
+        "tabnew" | "tabe" => paths(arg, cwd, show_hidden, false),
         "sort" => words(SORTS),
         "view" => words(VIEWS),
         _ => return None,
@@ -147,8 +153,9 @@ fn finish(start: usize, typed: &str, items: Vec<Candidate>) -> Option<Completion
     }
 }
 
-/// Folders whose name starts with the last part of `arg` (any case).
-fn folders(arg: &str, cwd: &Path, show_hidden: bool) -> Vec<Candidate> {
+/// Folders (and with `files`, files) whose name starts with the last part
+/// of `arg`, in any case. Folders come first and end in `/`.
+fn paths(arg: &str, cwd: &Path, show_hidden: bool, files: bool) -> Vec<Candidate> {
     let (dir_part, prefix) = match arg.rfind('/') {
         Some(i) => (&arg[..=i], &arg[i + 1..]),
         None => ("", arg),
@@ -163,20 +170,31 @@ fn folders(arg: &str, cwd: &Path, show_hidden: bool) -> Vec<Candidate> {
     };
     let lower = prefix.to_lowercase();
     let show_hidden = show_hidden || prefix.starts_with('.');
-    let mut names: Vec<String> = rd
+    let mut names: Vec<(bool, String)> = rd
         .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.to_lowercase().starts_with(&lower) && (show_hidden || !n.starts_with('.')))
+        .map(|e| {
+            (
+                e.path().is_dir(),
+                e.file_name().to_string_lossy().into_owned(),
+            )
+        })
+        .filter(|(dir, n)| {
+            (*dir || files)
+                && n.to_lowercase().starts_with(&lower)
+                && (show_hidden || !n.starts_with('.'))
+        })
         .collect();
-    names.sort_by_key(|n| n.to_lowercase());
+    names.sort_by_key(|(dir, n)| (!dir, n.to_lowercase()));
     names.truncate(MAX_ITEMS);
     names
         .into_iter()
-        .map(|n| Candidate {
-            insert: format!("{dir_part}{n}/"),
-            label: format!("{n}/"),
-            desc: "",
+        .map(|(dir, n)| {
+            let slash = if dir { "/" } else { "" };
+            Candidate {
+                insert: format!("{dir_part}{n}{slash}"),
+                label: format!("{n}{slash}"),
+                desc: "",
+            }
         })
         .collect()
 }
@@ -336,16 +354,31 @@ mod tests {
             std::fs::create_dir_all(tmp.join(d)).unwrap();
         }
         std::fs::write(tmp.join("dfile"), "").unwrap();
-        let mut c = complete("cd d", &tmp, false, false).unwrap();
-        assert_eq!(c.start, 3);
+        // Folders first, then files; :tabnew only wants folders.
+        assert_eq!(
+            labels(complete("cd d", &tmp, false, false)),
+            ["Docs/", "downloads/", "dfile"]
+        );
+        assert_eq!(labels(complete("e df", &tmp, false, false)), ["dfile"]);
+        let mut c = complete("tabnew d", &tmp, false, false).unwrap();
+        assert_eq!(c.start, 7);
         assert_eq!(
             c.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["Docs/", "downloads/"]
         );
-        assert_eq!(c.step("cd d", 1).as_deref(), Some("cd Docs/"));
-        assert_eq!(c.step("cd Docs/", 1).as_deref(), Some("cd downloads/"));
-        assert_eq!(c.step("cd downloads/", 1).as_deref(), Some("cd Docs/"));
-        assert_eq!(c.step("cd Docs/", -1).as_deref(), Some("cd downloads/"));
+        assert_eq!(c.step("tabnew d", 1).as_deref(), Some("tabnew Docs/"));
+        assert_eq!(
+            c.step("tabnew Docs/", 1).as_deref(),
+            Some("tabnew downloads/")
+        );
+        assert_eq!(
+            c.step("tabnew downloads/", 1).as_deref(),
+            Some("tabnew Docs/")
+        );
+        assert_eq!(
+            c.step("tabnew Docs/", -1).as_deref(),
+            Some("tabnew downloads/")
+        );
         let abs = format!("tabnew {}/m", tmp.display());
         let c = complete(&abs, Path::new("/"), false, false).unwrap();
         assert_eq!(c.items[0].insert, format!("{}/music/", tmp.display()));

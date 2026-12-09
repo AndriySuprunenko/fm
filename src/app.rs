@@ -551,8 +551,14 @@ impl App {
     /// Directories are entered; files open in the system's default app.
     pub fn enter(&mut self) {
         let Some(entry) = self.hovered() else { return };
-        let path = entry.path.clone();
-        if entry.is_dir {
+        let (path, is_dir) = (entry.path.clone(), entry.is_dir);
+        self.open_path(path, is_dir);
+    }
+
+    /// Open a file the way Enter does (its `[open]` app, unpacking an
+    /// archive, or the default app), or go into a folder.
+    pub fn open_path(&mut self, path: PathBuf, is_dir: bool) {
+        if is_dir {
             self.cd(path);
             return;
         }

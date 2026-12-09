@@ -178,14 +178,14 @@ Press `?` inside fm to see the full list, including your own changes.
 | `?` | help |
 | `q` / `Q` | close the window (fm keeps running; click the Dock icon to bring it back) / quit |
 
-Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
+Commands: `:cd <path>` (a file: its folder, with the file selected), `:e <file>` (open it, like Enter), `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
 `:view [columns|grid|split]`, `:sort name|modified|size|kind|reverse|default`,
 `:settings` (the Settings window, also `⌘,`), `:wallpaper` (set the image as desktop picture), `:zip` (compress), `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
 The `:` line suggests commands as you type: `Tab` / `Shift-Tab` pick one, and
-folders, sort orders and views complete too (`:cd ~/Dev` + `Tab`). `↑` / `↓`
+file and folder names, sort orders and views complete too (`:e src/ma` + `Tab`). `↑` / `↓`
 (or `Ctrl-p` / `Ctrl-n`) recall earlier commands that start with what you typed,
 like vim; `/` searches have their own history. Both are kept across restarts.
 
