@@ -1,12 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.3
 
-### Fixed
-
-- A `[[run]]` command that starts an app that keeps running (such as
-  `kitty -1 nvim`) no longer stays in the status bar until that app quits.
-  After a moment it is treated as launched; it only reports back if it fails.
+- A `[[run]]` command that starts an app which keeps running (such as `kitty -1 nvim`) no longer stays in the status bar until that app quits. After a moment it counts as launched and only reports back if it fails.
 
 ## 0.3.2
 
