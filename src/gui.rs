@@ -203,6 +203,8 @@ enum Click {
     OtherEnter(usize),
     /// The eject button of a disk in the Places sidebar.
     Eject(PathBuf),
+    /// The gear button: open Settings.
+    Settings,
     /// Split view: a column title on the other side sorts that folder.
     OtherSort(crate::fs::SortBy),
     /// Toolbar buttons left of the path bar.
@@ -254,6 +256,10 @@ pub struct Gui {
     /// Cursor before `/` started, restored if the search is cancelled.
     search_origin: usize,
     show_help: bool,
+    /// The Settings window, while it's open.
+    settings: Option<crate::settings::Settings>,
+    /// `theme.mode`, for the Settings window's default colors.
+    theme_mode: String,
     /// Set after navigation so the hovered row is scrolled into view.
     scroll_to_cursor: bool,
     /// How many rows fit in the middle pane (for <C-d>, <C-f>, ...).
@@ -382,6 +388,8 @@ impl Gui {
             last_search: None,
             search_origin: 0,
             show_help: false,
+            settings: None,
+            theme_mode: String::new(),
             scroll_to_cursor: true,
             page_rows: 20,
             finder: None,
@@ -425,6 +433,7 @@ impl Gui {
         self.keys = KeyParser::new(keymap);
 
         self.colors = Colors::from_config(&cfg.theme);
+        self.theme_mode = cfg.theme.mode.clone().unwrap_or_default();
         let light = !self.colors.palette.dark;
         ctx.set_visuals(self.colors.palette.visuals());
         // Traffic lights and system UI follow fm's theme, not the system one.
@@ -495,6 +504,9 @@ impl Gui {
         self.config_checked = Instant::now();
         if config_stamp() != self.config_stamp {
             self.reload_config(ctx);
+            if let Some(s) = &mut self.settings {
+                s.reload();
+            }
         }
     }
 
@@ -518,6 +530,60 @@ impl Gui {
             "Editing {}; changes apply when you save",
             tilde(&path)
         ));
+    }
+
+    /// `⌘,` / `:settings` / the gear: the Settings window.
+    fn open_settings(&mut self) {
+        if self.settings.is_none() {
+            self.show_help = false;
+            self.settings = Some(crate::settings::Settings::open());
+        }
+    }
+
+    fn close_settings(&mut self, ctx: &Context) {
+        self.settings = None;
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+
+    fn settings_window(&mut self, ctx: &Context) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            if self.settings.is_some() {
+                self.close_settings(ctx);
+            } else {
+                self.open_settings();
+            }
+        }
+        let Some(settings) = &mut self.settings else {
+            return;
+        };
+        let d = Colors::defaults(Palette::named(&self.theme_mode));
+        let defaults = crate::settings::ColorDefaults {
+            accents: [d.dir, d.link, d.mark, d.yank, d.cut],
+            icons: d.icons,
+        };
+        let out = settings.show(
+            ctx,
+            &defaults,
+            &self.config_warnings,
+            self.colors.mark,
+            self.colors.cut,
+        );
+        if out.saved {
+            self.reload_config(ctx);
+            self.app.message = Some("Settings saved".into());
+        }
+        match out.event {
+            Some(crate::settings::Event::Close) => self.close_settings(ctx),
+            Some(crate::settings::Event::EditFile) => {
+                self.close_settings(ctx);
+                self.open_config();
+            }
+            None => {}
+        }
     }
 
     /// FM_EDITOR, else `general.editor` from the config.
@@ -548,6 +614,14 @@ impl Gui {
     }
 
     fn on_token(&mut self, ctx: &Context, token: &str) {
+        if self.settings.is_some() {
+            // Keys go to the window's fields; Esc outside a field closes it.
+            let typing = ctx.memory(|m| m.focused().is_some());
+            if token == "<Esc>" && !typing {
+                self.close_settings(ctx);
+            }
+            return;
+        }
         if self.show_help {
             if matches!(token, "<Esc>" | "?" | "q") {
                 self.show_help = false;
@@ -1513,6 +1587,7 @@ impl Gui {
                 None => self.app.error = Some("usage: :view columns | grid | split".into()),
             },
             "config" => self.open_config(),
+            "settings" | "prefs" | "preferences" => self.open_settings(),
             "source" => self.reload_config(ctx),
             _ if cmd.parse::<usize>().is_ok() => {
                 let n: usize = cmd.parse().unwrap_or(1);
@@ -1559,6 +1634,7 @@ impl Gui {
             }
             Click::EditPath => self.start_goto(),
             Click::ToggleSidebar => self.toggle_sidebar(),
+            Click::Settings => self.open_settings(),
             Click::Back => self.app.back(),
             Click::Forward => self.app.forward(),
             Click::Up => self.app.leave(),
@@ -1718,6 +1794,9 @@ impl Gui {
             click = self.toolbar(ui);
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.gear_button(ui) {
+                    click = Some(Click::Settings);
+                }
                 if let Some(v) = self.view_switcher(ui) {
                     click = Some(Click::View(v));
                 }
@@ -1821,6 +1900,25 @@ impl Gui {
     }
 
     /// Three buttons (grid, list, columns), the current view highlighted.
+    /// The gear at the right end of the path bar.
+    fn gear_button(&self, ui: &mut Ui) -> bool {
+        let p = self.colors.palette;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
+        let resp = ui
+            .interact(rect, egui::Id::unique("settings_button"), Sense::click())
+            .on_hover_text("settings  (⌘,)")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = self.settings.is_some();
+        if on {
+            ui.painter().rect_filled(rect, 8.0, p.selection);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, 8.0, p.hover);
+        }
+        let color = if on { p.selection_text } else { p.text };
+        paint_tool_icon(ui.painter(), rect.center(), ToolIcon::Gear, color);
+        resp.clicked()
+    }
+
     fn view_switcher(&self, ui: &mut Ui) -> Option<View> {
         let p = self.colors.palette;
         let mut picked = None;
@@ -3192,6 +3290,7 @@ impl Gui {
                             (":view [columns|grid|split]", "how files are shown"),
                             (":tabnew [path]", "open a tab (here or at path)"),
                             (":tabclose", "close tab"),
+                            (":settings", "settings window (also ⌘,)"),
                             (":config", "edit the config file"),
                             (":source", "reload the config file"),
                             (":q", "quit"),
@@ -3732,6 +3831,7 @@ enum ToolIcon {
     Back,
     Forward,
     Up,
+    Gear,
 }
 
 /// The toolbar icons, drawn with strokes like the view icons.
@@ -3754,6 +3854,15 @@ fn paint_tool_icon(painter: &egui::Painter, c: egui::Pos2, icon: ToolIcon, color
             painter.line_segment([turn(-6.0, 0.0), turn(6.0, 0.0)], stroke);
             painter.line_segment([turn(-6.0, 0.0), turn(-1.0, -5.0)], stroke);
             painter.line_segment([turn(-6.0, 0.0), turn(-1.0, 5.0)], stroke);
+        }
+        ToolIcon::Gear => {
+            painter.circle_stroke(c, 4.6, stroke);
+            painter.circle_stroke(c, 1.8, stroke);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let d = egui::vec2(a.cos(), a.sin());
+                painter.line_segment([c + d * 4.6, c + d * 7.2], egui::Stroke::new(2.2, color));
+            }
         }
     }
 }
@@ -4039,7 +4148,7 @@ impl eframe::App for Gui {
         // Keyboard-first: never let egui widgets hold focus, otherwise
         // Space/Enter would "click" a focused widget instead of reaching us.
         // (The bulk-rename editor is the one exception: it needs typing focus.)
-        if self.mode != Mode::BulkRename {
+        if self.mode != Mode::BulkRename && self.settings.is_none() {
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
@@ -4196,6 +4305,7 @@ impl eframe::App for Gui {
         self.finder_popup(&ctx);
         self.marks_popup(&ctx);
         self.help(&ctx);
+        self.settings_window(&ctx);
 
         self.scroll_to_cursor = false;
         for c in clicks {

@@ -14,6 +14,7 @@ mod opener;
 mod ops;
 mod places;
 mod preview;
+mod settings;
 mod style;
 mod thumbs;
 mod undo;

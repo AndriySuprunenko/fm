@@ -56,6 +56,10 @@ not a terminal app. You never need the mouse, but it still works.
   Bookmarks are kept between runs.
 - **Jump (`Z`):** go back to frequent or recent folders, ranked the way
   zoxide ranks them.
+- **Settings window (`⌘,` or the gear):** change the theme, opacity, blur,
+  colors, pane widths, keys, shell commands and which app opens each file type.
+  Changes apply as you make them and are saved to the config file, keeping
+  your comments.
 - **Config file:** set your own keymap, colors, syntax theme, pane ratios and
   zoom, a see-through blurred window, which app opens which file types, and
   bind shell commands to keys. Changes apply as soon as you save.
@@ -168,11 +172,12 @@ Press `?` inside fm to see the full list, including your own changes.
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
 `:view [columns|grid|split]`, `:sort name|modified|size|kind|reverse|default`,
-`:config` (opens the config file),
+`:settings` (the Settings window, also `⌘,`), `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
 The mouse works too: click to select, double-click to open, use the
-sidebar / back / forward / up buttons left of the path bar, click a path
+sidebar / back / forward / up buttons left of the path bar, the gear for
+Settings, click a path
 segment, a place or the parent pane to go there, click the empty part of
 the path bar to type a path, drag files onto folders (⌥ copies) or out to other apps, and drag
 the pane borders.
@@ -181,7 +186,8 @@ the pane borders.
 
 The config file is `~/.config/fm/config.toml` (or `$XDG_CONFIG_HOME/fm/`, or
 the path in `$FM_CONFIG`). Run `:config` to create it from a fully commented
-template that lists every option and default key. Example:
+template that lists every option and default key, or change most options in
+the Settings window (`⌘,`). Example:
 
 ```toml
 [general]

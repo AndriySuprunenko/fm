@@ -1207,6 +1207,7 @@ dependencies = [
  "serde",
  "syntect",
  "toml",
+ "toml_edit",
  "trash",
  "two-face",
 ]
@@ -3676,6 +3677,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

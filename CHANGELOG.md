@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Settings window** (`⌘,`, `:settings` or the gear at the right of the path bar): General, Appearance, Open with, Commands and Keys tabs. Changes apply right away and are written to `config.toml` in place, keeping your comments and the commented-out template lines.
+
 ## 0.3.3
 
 - A `[[run]]` command that starts an app which keeps running (such as `kitty -1 nvim`) no longer stays in the status bar until that app quits. After a moment it counts as launched and only reports back if it fails.
