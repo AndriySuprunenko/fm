@@ -56,6 +56,23 @@ impl Openers {
         (o, warnings)
     }
 
+    /// Add fm's own defaults under the config's entries: Office documents
+    /// open in Microsoft Office when it's installed (macOS often hands
+    /// .docx to Pages or TextEdit otherwise).
+    pub fn with_defaults(mut self) -> Self {
+        for (exts, app) in OFFICE {
+            if !is_app(app) {
+                continue;
+            }
+            for ext in exts {
+                self.by_ext
+                    .entry(ext.to_string())
+                    .or_insert_with(|| app.to_string());
+            }
+        }
+        self
+    }
+
     /// The program for this file, if the config names one.
     pub fn program_for(&self, path: &Path) -> Option<&str> {
         let name = path.file_name()?.to_string_lossy();
@@ -70,6 +87,20 @@ impl Openers {
             .map(String::as_str)
     }
 }
+
+/// Extensions fm opens in Microsoft Office when it's installed, unless
+/// `[open]` says otherwise.
+pub const OFFICE: [(&[&str], &str); 3] = [
+    (&["doc", "docx", "docm", "dot", "dotx"], "Microsoft Word"),
+    (
+        &["xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx"],
+        "Microsoft Excel",
+    ),
+    (
+        &["ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx"],
+        "Microsoft PowerPoint",
+    ),
+];
 
 /// Open `files` with `program`: an installed app's name, or a shell command.
 pub fn open_with(program: &str, files: &[PathBuf]) -> std::io::Result<()> {
@@ -150,5 +181,15 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert!(is_app("Preview"));
         assert!(!is_app("kitty nvim"));
+    }
+
+    #[test]
+    fn config_beats_the_office_defaults() {
+        let table = HashMap::from([("docx".to_string(), "TextEdit".to_string())]);
+        let o = Openers::from_config(&table).0.with_defaults();
+        assert_eq!(o.program_for(Path::new("a.docx")), Some("TextEdit"));
+        // Only installed apps become defaults.
+        let excel = is_app("Microsoft Excel").then_some("Microsoft Excel");
+        assert_eq!(o.program_for(Path::new("b.XLSX")), excel);
     }
 }

@@ -381,7 +381,8 @@ pub fn template() -> String {
 # video, audio, archive, data, other); an extension wins over a kind.
 # A value is an app's name (opened with `open -a`) or a shell command; the
 # file is added at the end, or goes where you write "$1" / "$@".
-# Anything not listed opens in the system's default app.
+# Word, Excel and PowerPoint files open in Microsoft Office when it's
+# installed. Anything else not listed opens in the system's default app.
 #
 # [open]
 # md = "Typora"

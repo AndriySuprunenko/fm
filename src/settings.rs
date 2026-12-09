@@ -546,7 +546,8 @@ impl Settings {
             ui,
             "Which program opens a file. Match an extension (md, or several: jpg, png) \
              or a kind (image, video, audio, text, code, archive, data). The program is \
-             an app's name (Typora) or a shell command (kitty nvim, or 'kitty less \"$1\"').",
+             an app's name (Typora) or a shell command (kitty nvim, or 'kitty less \"$1\"'). \
+             Word, Excel and PowerPoint files open in Microsoft Office when it's installed.",
         );
         ui.add_space(6.0);
         let mut changed = false;

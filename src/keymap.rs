@@ -133,6 +133,8 @@ pub enum Action {
     Redo,
     QuickLook,
     Extract,
+    /// Make the hovered image the desktop picture.
+    SetWallpaper,
     /// Columns → list → grid → columns.
     CycleView,
     Places,
@@ -362,6 +364,12 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         keys: &["E"],
         action: Action::Extract,
         desc: "extract archive(s) here",
+    },
+    DefaultBinding {
+        name: "set_wallpaper",
+        keys: &[],
+        action: Action::SetWallpaper,
+        desc: "set the image as desktop picture (also :wallpaper)",
     },
     DefaultBinding {
         name: "rename",

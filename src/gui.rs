@@ -118,6 +118,54 @@ impl Colors {
     }
 }
 
+/// What a right-click menu item does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MenuCmd {
+    /// The same as the action's key.
+    Run(Action),
+    CopyPath,
+    RevealInFinder,
+}
+
+/// The right-click menu of a file or folder in the current folder.
+fn entry_menu(resp: &egui::Response, i: usize, e: &Entry, click: &mut Option<Click>) {
+    // Like Finder, a right-click puts the cursor on the item first.
+    if resp.secondary_clicked() {
+        *click = Some(Click::Select(i));
+    }
+    resp.context_menu(|ui| {
+        ui.set_min_width(190.0);
+        let image = !e.is_dir && Kind::of(&e.name, false) == Kind::Image;
+        let mut item = |ui: &mut Ui, label: &str, hint: &str, cmd: MenuCmd| {
+            let resp = ui.add(egui::Button::new(label).shortcut_text(hint));
+            if resp.clicked() {
+                *click = Some(Click::Menu(i, cmd));
+                ui.close();
+            }
+        };
+        item(ui, "Open", "l", MenuCmd::Run(Action::Enter));
+        if !e.is_dir {
+            item(ui, "Quick Look", "Space", MenuCmd::Run(Action::QuickLook));
+        }
+        if image {
+            item(
+                ui,
+                "Set as Desktop Picture",
+                "",
+                MenuCmd::Run(Action::SetWallpaper),
+            );
+        }
+        ui.separator();
+        item(ui, "Rename…", "r", MenuCmd::Run(Action::Rename));
+        item(ui, "Copy", "y", MenuCmd::Run(Action::Yank));
+        item(ui, "Cut", "x", MenuCmd::Run(Action::Cut));
+        item(ui, "Copy Path", "", MenuCmd::CopyPath);
+        item(ui, "Reveal in Finder", "", MenuCmd::RevealInFinder);
+        ui.separator();
+        item(ui, "Move to Trash", "d", MenuCmd::Run(Action::Trash));
+    });
+}
+
 /// How the middle of the window shows the current folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -205,6 +253,8 @@ enum Click {
     Eject(PathBuf),
     /// The gear button: open Settings.
     Settings,
+    /// A right-click menu item on entry `i` of the current folder.
+    Menu(usize, MenuCmd),
     /// Split view: a column title on the other side sorts that folder.
     OtherSort(crate::fs::SortBy),
     /// Toolbar buttons left of the path bar.
@@ -466,7 +516,9 @@ impl Gui {
         }
         self.left_places = cfg.general.left_pane != "parent";
         self.blur = cfg.theme.blur.unwrap_or(0).min(64);
-        self.app.openers = crate::opener::Openers::from_config(&cfg.open).0;
+        self.app.openers = crate::opener::Openers::from_config(&cfg.open)
+            .0
+            .with_defaults();
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
         let default_syntax = if light {
@@ -864,6 +916,7 @@ impl Gui {
             Action::Undo => (0..n).for_each(|_| app.undo()),
             Action::Redo => (0..n).for_each(|_| app.redo()),
             Action::Extract => app.extract(),
+            Action::SetWallpaper => app.set_wallpaper(),
             Action::CycleView => {} // handled above
             Action::SwitchSide => {
                 if self.view == View::Split {
@@ -1578,6 +1631,7 @@ impl Gui {
                 });
             }
             "extract" => self.app.extract(),
+            "wallpaper" | "background" => self.app.set_wallpaper(),
             "sort" => match arg {
                 "reverse" | "rev" | "r" => self.app.sort_by(self.app.sort().by),
                 "default" | "all" => self.app.sort_default(),
@@ -1628,8 +1682,43 @@ impl Gui {
 
     // ---- mouse ---------------------------------------------------------
 
-    fn apply(&mut self, click: Click) {
+    fn apply(&mut self, ctx: &Context, click: Click) {
         match click {
+            Click::Menu(i, cmd) => {
+                // A marked entry acts on all the marks, like the keys do.
+                let marked = self
+                    .app
+                    .entries
+                    .get(i)
+                    .is_some_and(|e| self.app.marks.contains(&e.path));
+                if !marked {
+                    self.app.marks.clear();
+                    self.app.select(i);
+                }
+                match cmd {
+                    MenuCmd::Run(action) => self.run(ctx, action, None),
+                    MenuCmd::CopyPath => {
+                        let paths: Vec<String> = self
+                            .app
+                            .targets()
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect();
+                        ctx.copy_text(paths.join("\n"));
+                        self.app.message = Some(match paths.as_slice() {
+                            [one] => format!("Copied {one}"),
+                            many => format!("Copied {} paths", many.len()),
+                        });
+                    }
+                    MenuCmd::RevealInFinder => {
+                        let targets = self.app.targets();
+                        let _ = std::process::Command::new("open")
+                            .arg("-R")
+                            .args(&targets)
+                            .spawn();
+                    }
+                }
+            }
             Click::Select(i) => self.app.select(i),
             Click::Enter => self.app.enter(),
             Click::Reveal(p) => self.app.reveal(&p),
@@ -2105,6 +2194,7 @@ impl Gui {
                             } else if resp.clicked() {
                                 click = Some(Click::Select(i));
                             }
+                            entry_menu(&resp, i, e, &mut click);
                         }
                     }
                 });
@@ -2137,6 +2227,7 @@ impl Gui {
                     } else if resp.clicked() {
                         click = Some(Click::Select(i));
                     }
+                    entry_menu(&resp, i, e, &mut click);
                 }
             });
         click
@@ -3304,6 +3395,7 @@ impl Gui {
                             (":tabnew [path]", "open a tab (here or at path)"),
                             (":tabclose", "close tab"),
                             (":settings", "settings window (also ⌘,)"),
+                            (":wallpaper", "set the image as desktop picture"),
                             (":config", "edit the config file"),
                             (":source", "reload the config file"),
                             (":q", "quit"),
@@ -4341,7 +4433,7 @@ impl eframe::App for Gui {
 
         self.scroll_to_cursor = false;
         for c in clicks {
-            self.apply(c);
+            self.apply(&ctx, c);
         }
     }
 }

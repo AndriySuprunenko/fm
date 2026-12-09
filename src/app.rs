@@ -1133,6 +1133,27 @@ impl App {
         }
     }
 
+    /// `:wallpaper`: make the hovered image the desktop picture.
+    pub fn set_wallpaper(&mut self) {
+        let Some(e) = self.hovered() else { return };
+        if e.is_dir || crate::style::Kind::of(&e.name, false) != crate::style::Kind::Image {
+            self.error = Some(format!("{} is not an image", e.name));
+            return;
+        }
+        let (path, name) = (e.path.clone(), e.name.clone());
+        #[cfg(target_os = "macos")]
+        let result = crate::macos::set_desktop_picture(&path);
+        #[cfg(not(target_os = "macos"))]
+        let result: Result<(), String> = {
+            let _ = &path;
+            Err("only on macOS".into())
+        };
+        match result {
+            Ok(()) => self.message = Some(format!("Desktop picture: {name}")),
+            Err(e) => self.error = Some(format!("cannot set the desktop picture: {e}")),
+        }
+    }
+
     /// `E`: extract the marked or hovered archives into the current folder.
     pub fn extract(&mut self) {
         let archives: Vec<PathBuf> = self

@@ -60,6 +60,9 @@ not a terminal app. You never need the mouse, but it still works.
   colors, pane widths, keys, shell commands and which app opens each file type.
   Changes apply as you make them and are saved to the config file, keeping
   your comments.
+- **Right-click menu:** open, Quick Look, rename, copy / cut, copy the path,
+  reveal in Finder, move to Trash, and set an image as the desktop picture.
+- **Office files** open in Word, Excel or PowerPoint when they're installed.
 - **Config file:** set your own keymap, colors, syntax theme, pane ratios and
   zoom, a see-through blurred window, which app opens which file types, and
   bind shell commands to keys. Changes apply as soon as you save.
@@ -172,7 +175,7 @@ Press `?` inside fm to see the full list, including your own changes.
 Commands: `:cd <path>`, `:tabnew [path]`, `:tabclose`, `:hidden`, `:marks`,
 `:delmarks a b` (or `:delmarks!`), `:undo`, `:redo`, `:undolist`, `:extract`,
 `:view [columns|grid|split]`, `:sort name|modified|size|kind|reverse|default`,
-`:settings` (the Settings window, also `⌘,`), `:config` (opens the config file),
+`:settings` (the Settings window, also `⌘,`), `:wallpaper` (set the image as desktop picture), `:config` (opens the config file),
 `:source` (reloads it), `:help`, `:q`, and `:N` to go to line N.
 
 The mouse works too: click to select, double-click to open, use the

@@ -5,6 +5,9 @@
 - **Settings window** (`⌘,`, `:settings` or the gear at the right of the path bar): General, Appearance, Open with, Commands and Keys tabs. Changes apply right away and are written to `config.toml` in place, keeping your comments and the commented-out template lines.
 - The help (`?`) and Settings windows scroll with `j` / `k`, `Ctrl-d` / `Ctrl-u`, `Ctrl-f` / `Ctrl-b`, `gg` / `G` (and the arrow, Page and Home / End keys).
 
+- **Right-click menu** on files and folders: Open, Quick Look, Rename, Copy, Cut, Copy Path, Reveal in Finder, Move to Trash, and for images **Set as Desktop Picture** (also `:wallpaper`, or bind `set_wallpaper` to a key).
+- Word, Excel and PowerPoint files open in **Microsoft Office** when it's installed, instead of whatever macOS picks (often Pages or TextEdit). An `[open]` entry for the extension still wins.
+
 ## 0.3.3
 
 - A `[[run]]` command that starts an app which keeps running (such as `kitty -1 nvim`) no longer stays in the status bar until that app quits. After a moment it counts as launched and only reports back if it fails.

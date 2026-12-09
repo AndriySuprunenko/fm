@@ -257,3 +257,30 @@ pub fn pointer_over_other_window() -> bool {
         .iter()
         .any(|w| w.windowNumber() == top)
 }
+
+// ---- desktop picture -------------------------------------------------------
+
+/// Make `path` the desktop picture on every screen (the current Space of
+/// each, like Finder's "Set Desktop Picture").
+pub fn set_desktop_picture(path: &std::path::Path) -> Result<(), String> {
+    use objc2_app_kit::{NSScreen, NSWorkspace};
+    use objc2_foundation::{NSDictionary, NSString, NSURL};
+
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let path = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let workspace = NSWorkspace::sharedWorkspace();
+    let options = NSDictionary::new();
+    let screens = NSScreen::screens(mtm);
+    if screens.is_empty() {
+        return Err("no screens".into());
+    }
+    for screen in screens.iter() {
+        // SAFETY: an empty options dictionary is valid.
+        unsafe { workspace.setDesktopImageURL_forScreen_options_error(&url, &screen, &options) }
+            .map_err(|e| e.localizedDescription().to_string())?;
+    }
+    Ok(())
+}
