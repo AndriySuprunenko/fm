@@ -206,7 +206,7 @@ impl View {
 
 /// Grid tiles, in points.
 const TILE_W: f32 = 112.0;
-const TILE_H: f32 = 112.0;
+const TILE_H: f32 = 128.0;
 /// List view columns, from the right edge: kind, size, modified.
 /// Width of the size column ("1.2M", "12 items").
 const LIST_SIZE_W: f32 = 80.0;
@@ -319,11 +319,15 @@ pub struct Gui {
     /// Tiles per row in the grid view (for j / k).
     grid_cols: usize,
     thumbs: crate::thumbs::Thumbs,
+    /// Thumbnails for the folder shown in the big preview.
+    ql_thumbs: crate::thumbs::Thumbs,
     /// How many items each folder in the current listing holds, counted
     /// in the background.
     dir_items: DirItems,
     /// Folder sizes, counted in the background.
     dir_sizes: crate::dirsize::DirSizes,
+    /// The big preview's last size, kept while the next item loads.
+    ql_size: Option<egui::Vec2>,
     /// `general.folder_sizes`: count them at all.
     folder_sizes: bool,
     /// The same for the other side of the split view.
@@ -449,8 +453,10 @@ impl Gui {
             config_view: None,
             grid_cols: 1,
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
+            ql_thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
             dir_items: DirItems::default(),
             dir_sizes: sizes,
+            ql_size: None,
             folder_sizes: true,
             other_items: DirItems::default(),
             left_places: true,
@@ -1240,11 +1246,19 @@ impl Gui {
             egui::Id::unique("quick_look_dim"),
         ))
         .rect_filled(screen, 0.0, dim);
-        let size = egui::vec2(
+        let preview = self.app.preview.clone();
+        let max = egui::vec2(
             (screen.width() - 48.0).max(300.0),
             (screen.height() - 48.0).max(200.0),
         );
-        let preview = self.app.preview.clone();
+        // As big as what it shows (keeping the last size while loading).
+        let size = match quick_look_size(&preview, max) {
+            Some(s) => {
+                self.ql_size = Some(s);
+                s
+            }
+            None => self.ql_size.unwrap_or(max * 0.7),
+        };
         let mut click = None;
         let mut close = false;
         egui::Area::new(egui::Id::unique("quick_look"))
@@ -1332,9 +1346,9 @@ impl Gui {
                                 });
                             });
                         // Details beside the preview, or below it when narrow.
-                        let wide = size.x >= 900.0;
+                        let wide = size.x >= QL_SIDE + 300.0;
                         let details = if wide {
-                            egui::Panel::right("ql_details").exact_size(320.0)
+                            egui::Panel::right("ql_details").exact_size(QL_SIDE)
                         } else {
                             egui::Panel::bottom("ql_details_below")
                         };
@@ -2846,6 +2860,51 @@ impl Gui {
             }
         }
         match preview {
+            Preview::Dir(entries) if big && !entries.is_empty() => {
+                let colors = &self.colors;
+                let sizes = &self.dir_sizes;
+                let marks = &self.app;
+                let thumbs = &mut self.ql_thumbs;
+                if let Some(parent) = entries[0].path.parent() {
+                    thumbs.set_dir(parent);
+                }
+                let out = area.show(ui, |ui| {
+                    let cols = ((ui.available_width() / TILE_W).floor() as usize).max(1);
+                    for row in entries.chunks(cols) {
+                        let (row_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(TILE_W * cols as f32, TILE_H),
+                            Sense::hover(),
+                        );
+                        for (c, e) in row.iter().enumerate() {
+                            let rect = egui::Rect::from_min_size(
+                                row_rect.min + egui::vec2(c as f32 * TILE_W, 0.0),
+                                egui::vec2(TILE_W, TILE_H),
+                            );
+                            let resp = ui.interact(
+                                rect,
+                                egui::Id::unique(("ql_tile", &e.path)),
+                                Sense::click(),
+                            );
+                            let style = RowStyle {
+                                marked: marks.is_marked(&e.path),
+                                show_size: true,
+                                dir_size: e.is_dir.then(|| sizes.get(&e.path)).flatten(),
+                                ..Default::default()
+                            };
+                            let thumb = (!e.is_dir && crate::preview::has_thumbnail(&e.path))
+                                .then(|| thumbs.get(&e.path))
+                                .flatten();
+                            grid_tile(ui, rect, &resp, e, style, thumb, colors);
+                            if resp.clicked() {
+                                click = Some(Click::Reveal(e.path.clone()));
+                            }
+                        }
+                    }
+                });
+                if take_scroll {
+                    self.preview_offset = out.state.clamped_offset().y;
+                }
+            }
             Preview::Dir(entries) => {
                 let out = area.show(ui, |ui| {
                     for e in entries {
@@ -3018,6 +3077,10 @@ impl Gui {
         let mut dirs: Vec<&Path> = Vec::new();
         if let Some(e) = self.app.hovered().filter(|e| e.is_dir) {
             dirs.push(&e.path);
+        }
+        // In the big preview, the folders inside the hovered one.
+        if let (Mode::QuickLook, Preview::Dir(inside)) = (self.mode, &*self.app.preview) {
+            dirs.extend(inside.iter().filter(|e| e.is_dir).map(|e| e.path.as_path()));
         }
         dirs.extend(
             self.app
@@ -4048,11 +4111,83 @@ fn grid_tile(
     };
     job.halign = Align::Center;
     let galley = painter.layout_job(job);
+    let name_bottom = cell.top() + 70.0 + galley.size().y;
     painter.galley(
         egui::pos2(cell.center().x, cell.top() + 70.0),
         galley,
         color,
     );
+
+    // Under the name: the size (a folder's once counted, else its items).
+    let caption = if !style.show_size {
+        None
+    } else if e.is_dir {
+        dir_size_text(style.dir_size).or_else(|| style.items.map(plural_items))
+    } else {
+        Some(human_size(e.size))
+    };
+    if let Some(text) = caption {
+        let weak = if style.selected {
+            p.selection_text.gamma_multiply(0.7)
+        } else {
+            p.weak
+        };
+        painter.text(
+            egui::pos2(cell.center().x, name_bottom + 1.0),
+            Align2::CENTER_TOP,
+            text,
+            FontId::proportional(11.0),
+            fade(weak),
+        );
+    }
+}
+
+/// Width of the details column in the big preview.
+const QL_SIDE: f32 = 320.0;
+
+/// The big preview's window size for `preview`, within `max`: room for the
+/// content (a grid of tiles, the picture, the lines of text) plus the
+/// header, footer and details. None while loading.
+fn quick_look_size(preview: &Preview, max: egui::Vec2) -> Option<egui::Vec2> {
+    const CHROME_H: f32 = 52.0 + 48.0; // header + footer
+    const PAD: f32 = 40.0; // the content's margin
+    let content = match preview {
+        Preview::Loading => return None,
+        Preview::Dir(entries) if !entries.is_empty() => {
+            let n = entries.len() as f32;
+            let fit = ((max.x - QL_SIDE - PAD) / TILE_W).floor().max(1.0);
+            let cols = (n.sqrt() * 1.5).ceil().clamp(4.0, 8.0).min(fit);
+            let rows = (n / cols).ceil();
+            egui::vec2(cols * TILE_W, rows * TILE_H)
+        }
+        Preview::Image {
+            original: (w, h), ..
+        } => {
+            let room = egui::vec2(max.x - QL_SIDE - PAD, max.y - CHROME_H - PAD);
+            let (w, h) = (*w as f32, *h as f32);
+            let scale = (room.x / w).min(room.y / h).min(1.0);
+            egui::vec2(w * scale, h * scale)
+        }
+        Preview::Text { lines, .. } => {
+            let longest = lines
+                .iter()
+                .map(|l| l.iter().map(|s| s.text.chars().count()).sum::<usize>())
+                .max()
+                .unwrap_or(0);
+            let digits = lines.len().to_string().len();
+            egui::vec2(
+                ((longest + digits + 3) as f32 * 7.6).clamp(480.0, 1000.0),
+                lines.len() as f32 * 17.0,
+            )
+        }
+        Preview::Hex(dump) => egui::vec2(640.0, dump.lines().count() as f32 * 16.0),
+        Preview::Archive(listing) => egui::vec2(640.0, listing.items.len() as f32 * 24.0 + 40.0),
+        _ => egui::vec2(480.0, 240.0),
+    };
+    // The details card needs about 300 points of height beside it.
+    let w = content.x + PAD + QL_SIDE;
+    let h = content.y.max(300.0) + PAD + CHROME_H;
+    Some(egui::vec2(w.clamp(720.0, max.x), h.clamp(420.0, max.y)))
 }
 
 /// "1 item", "12 items".
@@ -4481,6 +4616,7 @@ impl eframe::App for Gui {
         }
         self.app.poll_previews();
         self.thumbs.poll(&ctx);
+        self.ql_thumbs.poll(&ctx);
         if self.view == View::Split {
             self.app.ensure_other();
         }
