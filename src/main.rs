@@ -3,6 +3,7 @@ mod archive;
 mod bookmarks;
 mod cmdline;
 mod config;
+mod dirsize;
 mod finder;
 mod fs;
 mod gui;

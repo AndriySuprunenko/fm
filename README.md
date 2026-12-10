@@ -41,7 +41,8 @@ not a terminal app. You never need the mouse, but it still works.
 
   ![All theme presets](docs/screenshots/themes.jpg)
 - **Three views (`\`):** columns (parent / current / preview), where the
-  current folder also shows Modified, Size (item counts for folders) and
+  current folder also shows Modified, Size (folders too: counted in the background, see
+  `folder_sizes`) and
   Kind as the pane gets wider; a grid of icons with thumbnails for
   images, PDFs and videos; or a split view with two folders side by side.
   Switch with `\`, `:view`, or the buttons at the top right. In the grid,
@@ -206,6 +207,7 @@ the Settings window (`⌘,`). Example:
 ```toml
 [general]
 show_hidden = true
+folder_sizes = true     # add up folder sizes in the background; false: item counts
 editor = "kitty nvim"   # bulk rename and :config; $FM_EDITOR takes priority
 ratios = [1, 4, 3]      # parent : current : preview
 zoom = 1.1

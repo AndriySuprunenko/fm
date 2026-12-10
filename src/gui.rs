@@ -16,6 +16,7 @@ use eframe::egui::{
 use crate::app::App;
 use crate::cmdline;
 use crate::config::{self, Config, ThemeConfig};
+use crate::dirsize::Size as DirSize;
 use crate::finder::{self, Finder};
 use crate::fs::{Entry, human_size};
 use crate::keymap::{Action, Confirm, Feed, KeyParser, Keymap, Mode};
@@ -321,6 +322,10 @@ pub struct Gui {
     /// How many items each folder in the current listing holds, counted
     /// in the background.
     dir_items: DirItems,
+    /// Folder sizes, counted in the background.
+    dir_sizes: crate::dirsize::DirSizes,
+    /// `general.folder_sizes`: count them at all.
+    folder_sizes: bool,
     /// The same for the other side of the split view.
     other_items: DirItems,
     /// The left pane shows Places instead of the parent folder.
@@ -402,6 +407,9 @@ impl Gui {
         // Redraw as soon as a background preview is ready.
         let waker_ctx = ctx.clone();
         app.set_waker(move || waker_ctx.request_repaint());
+        let sizes = crate::dirsize::DirSizes::new();
+        let sizes_ctx = ctx.clone();
+        sizes.set_waker(move || sizes_ctx.request_repaint());
         let mut gui = Self {
             app,
             mode: Mode::Normal,
@@ -442,6 +450,8 @@ impl Gui {
             grid_cols: 1,
             thumbs: crate::thumbs::Thumbs::new(ctx.clone()),
             dir_items: DirItems::default(),
+            dir_sizes: sizes,
+            folder_sizes: true,
             other_items: DirItems::default(),
             left_places: true,
             blur: 0,
@@ -506,6 +516,7 @@ impl Gui {
             .with_defaults();
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
+        self.folder_sizes = cfg.general.folder_sizes;
         let default_syntax = crate::themes::get(&self.theme_mode).syntax;
         self.app
             .set_syntax_theme(cfg.theme.syntax.as_deref().unwrap_or(default_syntax));
@@ -878,7 +889,10 @@ impl Gui {
             }
             Action::ToggleHidden => app.toggle_hidden(),
             Action::ToggleSidebar => self.toggle_sidebar(),
-            Action::Reload => app.reload(),
+            Action::Reload => {
+                self.dir_sizes.clear();
+                app.reload();
+            }
             Action::Help => self.show_help = true,
             Action::Hide => self.close_window(ctx),
             Action::Quit => self.quit(ctx),
@@ -2206,6 +2220,7 @@ impl Gui {
             .as_ref()
             .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut));
         let dir_items = &self.dir_items.counts;
+        let dir_sizes = &self.dir_sizes;
         let style_of = |i: usize, e: &Entry| RowStyle {
             selected: i == app.cursor,
             active: true,
@@ -2218,6 +2233,7 @@ impl Gui {
             list: false,
             stripe: false,
             items: e.is_dir.then(|| dir_items.get(&e.path).copied()).flatten(),
+            dir_size: e.is_dir.then(|| dir_sizes.get(&e.path)).flatten(),
         };
         let mut click = None;
         if self.view == View::Grid {
@@ -2761,6 +2777,7 @@ impl Gui {
                             .is_dir
                             .then(|| self.other_items.counts.get(&e.path).copied())
                             .flatten(),
+                        dir_size: e.is_dir.then(|| self.dir_sizes.get(&e.path)).flatten(),
                     };
                     let resp = entry_row(ui, e, style, &self.colors);
                     drag_source(&resp, &self.app, &e.path);
@@ -2991,6 +3008,35 @@ impl Gui {
         click
     }
 
+    /// Ask for the sizes of the folders on screen: the hovered one first,
+    /// then the rest of this folder, then the other side of the split view.
+    fn want_dir_sizes(&self) {
+        if !self.folder_sizes {
+            self.dir_sizes.want(&[]);
+            return;
+        }
+        let mut dirs: Vec<&Path> = Vec::new();
+        if let Some(e) = self.app.hovered().filter(|e| e.is_dir) {
+            dirs.push(&e.path);
+        }
+        dirs.extend(
+            self.app
+                .entries
+                .iter()
+                .filter(|e| e.is_dir)
+                .map(|e| e.path.as_path()),
+        );
+        if let (View::Split, Some(o)) = (self.view, &self.app.other) {
+            dirs.extend(
+                o.entries
+                    .iter()
+                    .filter(|e| e.is_dir)
+                    .map(|e| e.path.as_path()),
+            );
+        }
+        self.dir_sizes.want(&dirs);
+    }
+
     /// The file name above the preview.
     fn preview_title(&self, ui: &mut Ui) {
         let Some(e) = self.app.hovered() else { return };
@@ -3037,6 +3083,16 @@ impl Gui {
         ));
         if let Some(size) = info.size {
             rows.push(("Size", human_size(size)));
+        }
+        if e.is_dir {
+            match self.dir_sizes.get(&e.path) {
+                Some(DirSize::Done(b)) => rows.push(("Size", human_size(b))),
+                Some(DirSize::Counting(b)) if b > 0 => {
+                    rows.push(("Size", format!("{}…  counting", human_size(b))))
+                }
+                _ if self.folder_sizes => rows.push(("Size", "counting…".into())),
+                _ => {}
+            }
         }
         match preview {
             Preview::Dir(entries) => rows.push(("Items", entries.len().to_string())),
@@ -3770,6 +3826,17 @@ struct RowStyle {
     stripe: bool,
     /// For folders: how many items they hold, when known.
     items: Option<usize>,
+    /// For folders: the size of everything inside, when counted.
+    dir_size: Option<DirSize>,
+}
+
+/// A folder's size for the Size column: "16.2G", "3.1G…" while counting.
+fn dir_size_text(size: Option<DirSize>) -> Option<String> {
+    match size? {
+        DirSize::Done(b) => Some(human_size(b)),
+        DirSize::Counting(0) => None,
+        DirSize::Counting(b) => Some(format!("{}…", human_size(b))),
+    }
 }
 
 /// Where the detail columns of a row go: the name, then (as width allows)
@@ -4251,6 +4318,9 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
             );
         }
         let size = match (e.is_dir, style.items) {
+            (true, _) if dir_size_text(style.dir_size).is_some() => {
+                dir_size_text(style.dir_size).unwrap_or_default()
+            }
             (true, Some(n)) => plural_items(n),
             (true, None) => "—".to_string(),
             (false, _) => human_size(e.size),
@@ -4278,7 +4348,13 @@ fn entry_row(ui: &mut Ui, e: &Entry, style: RowStyle, colors: &Colors) -> egui::
         }
         return resp;
     }
-    let size_text = (style.show_size && !e.is_dir).then(|| human_size(e.size));
+    let size_text = if !style.show_size {
+        None
+    } else if e.is_dir {
+        dir_size_text(style.dir_size)
+    } else {
+        Some(human_size(e.size))
+    };
     let size_width = size_text.as_ref().map_or(0.0, |t| {
         painter
             .layout_no_wrap(t.clone(), font.clone(), p.weak)
@@ -4412,6 +4488,7 @@ impl eframe::App for Gui {
         self.drop_zones.borrow_mut().clear();
         self.dir_items
             .update(&self.app.cwd, &self.app.entries, self.app.show_hidden, &ctx);
+        self.want_dir_sizes();
         if let (View::Split, Some(o)) = (self.view, &self.app.other) {
             self.other_items
                 .update(o.cwd(), &o.entries, self.app.show_hidden, &ctx);

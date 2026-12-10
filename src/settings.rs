@@ -304,6 +304,21 @@ impl Settings {
                 }
             });
 
+            let mut sizes = g
+                .get("folder_sizes")
+                .and_then(Item::as_bool)
+                .unwrap_or(true);
+            row(ui, "Folder sizes", |ui| {
+                if ui
+                    .checkbox(&mut sizes, "Count the size of folders")
+                    .on_hover_text("Adds up everything inside each folder in the background. Off: folders show how many items they hold.")
+                    .changed()
+                {
+                    set(g, "folder_sizes", sizes.into());
+                    changed = true;
+                }
+            });
+
             let view = str_of(g.get("view"));
             let view = if view.is_empty() || view == "list" {
                 "columns".into()

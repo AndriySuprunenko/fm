@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Folder sizes:** folders show the size of everything inside them, in the Size column and the Details card, like `du`. fm counts them in the background, the hovered folder first; a big folder shows its running total (`3.1G…`) until it is done. Sizes are remembered for 5 minutes, and `R` counts again. Links aren't followed and other disks aren't entered. To turn it off (for slow network drives), untick Settings → General → Folder sizes or set `folder_sizes = false`; folders then show their item count as before.
+
 ## 0.4.2
 
 - `Tab` on the `:` line completes **file names** too, not only folders (folders are listed first). `:cd` to a file opens its folder with the file selected.

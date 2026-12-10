@@ -27,6 +27,8 @@ pub struct Config {
 #[serde(deny_unknown_fields, default)]
 pub struct General {
     pub show_hidden: bool,
+    /// Count the size of every folder on screen (in the background).
+    pub folder_sizes: bool,
     /// Command for bulk rename and `:config`, e.g. "kitty nvim".
     pub editor: Option<String>,
     /// Widths of parent : current : preview.
@@ -74,6 +76,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             show_hidden: false,
+            folder_sizes: true,
             editor: None,
             ratios: [1.0, 4.0, 3.0],
             zoom: 1.0,
@@ -327,6 +330,7 @@ pub fn template() -> String {
 
 [general]
 # show_hidden = false
+# folder_sizes = true       # count folder sizes in the background (off: item counts)
 # editor = "kitty nvim"     # used for bulk rename and :config (FM_EDITOR wins)
 # ratios = [1, 4, 3]        # widths of parent : current : preview
 # zoom = 1.0                # UI scale
