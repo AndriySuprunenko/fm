@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
 
 - **Sorting by size (`os`) uses folder sizes:** folders are ordered by the size of everything inside them (still before the files), and move into place as their sizes are counted. The cursor stays on the same item.
 
