@@ -4625,6 +4625,11 @@ impl eframe::App for Gui {
         self.dir_items
             .update(&self.app.cwd, &self.app.entries, self.app.show_hidden, &ctx);
         self.want_dir_sizes();
+        let sizes = self.dir_sizes.clone();
+        self.app.apply_dir_sizes(|p| match sizes.get(p) {
+            Some(DirSize::Done(b)) => Some(b),
+            _ => None,
+        });
         if let (View::Split, Some(o)) = (self.view, &self.app.other) {
             self.other_items
                 .update(o.cwd(), &o.entries, self.app.show_hidden, &ctx);

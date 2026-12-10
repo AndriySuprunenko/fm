@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Sorting by size (`os`) uses folder sizes:** folders are ordered by the size of everything inside them (still before the files), and move into place as their sizes are counted. The cursor stays on the same item.
+
 ## 0.4.3
 
 - **Folder sizes:** folders show the size of everything inside them, in the Size column and the Details card, like `du`. fm counts them in the background, the hovered folder first; a big folder shows its running total (`3.1G…`) until it is done. Sizes are remembered for 5 minutes, and `R` counts again. Links aren't followed and other disks aren't entered. To turn it off (for slow network drives), untick Settings → General → Folder sizes or set `folder_sizes = false`; folders then show their item count as before.

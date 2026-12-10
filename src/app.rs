@@ -649,6 +649,28 @@ impl App {
             })
     }
 
+    /// Give folders their counted sizes (`size(path)`), and when a pane is
+    /// sorted by size, sort it again so they take their place among the
+    /// other folders. The cursor stays on the same item.
+    pub fn apply_dir_sizes(&mut self, size: impl Fn(&Path) -> Option<u64>) {
+        let sort = self.sort();
+        let hovered = self.hovered().map(|e| e.path.clone());
+        if update_dir_sizes(&mut self.entries, sort, &size) {
+            if let Some(i) = hovered.and_then(|p| self.entries.iter().position(|e| e.path == p)) {
+                self.cursor = i;
+            }
+        }
+        if let Some(o) = &mut self.other {
+            let sort = self.sorts.get(&o.slot.cwd);
+            let hovered = o.entries.get(o.cursor).map(|e| e.path.clone());
+            if update_dir_sizes(&mut o.entries, sort, &size) {
+                if let Some(i) = hovered.and_then(|p| o.entries.iter().position(|e| e.path == p)) {
+                    o.cursor = i;
+                }
+            }
+        }
+    }
+
     /// The current folder's order.
     pub fn sort(&self) -> fs::Sort {
         self.sorts.get(&self.cwd)
@@ -1655,5 +1677,68 @@ mod tests {
         assert!(root.join("Archive.zip").is_file());
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// Set the folders' sizes; re-sort when sorted by size and one changed.
+/// True if the order may have changed.
+fn update_dir_sizes(
+    entries: &mut [Entry],
+    sort: fs::Sort,
+    size: &impl Fn(&Path) -> Option<u64>,
+) -> bool {
+    let mut changed = false;
+    for e in entries.iter_mut().filter(|e| e.is_dir) {
+        if let Some(b) = size(&e.path) {
+            if e.size != b {
+                e.size = b;
+                changed = true;
+            }
+        }
+    }
+    if changed && sort.by == fs::SortBy::Size {
+        fs::sort(entries, sort);
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod dir_size_tests {
+    use super::*;
+
+    fn dir(name: &str, size: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            path: PathBuf::from("/x").join(name),
+            is_dir: true,
+            is_symlink: false,
+            size,
+            modified: None,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn size_sort_uses_counted_folder_sizes() {
+        let by_size = fs::Sort {
+            by: fs::SortBy::Size,
+            reverse: false,
+        };
+        let mut entries = vec![dir("a", 96), dir("b", 96), dir("c", 96)];
+        let counted = |p: &Path| match p.file_name()?.to_str()? {
+            "a" => Some(10),
+            "c" => Some(5000),
+            _ => None, // not counted yet
+        };
+        assert!(update_dir_sizes(&mut entries, by_size, &counted));
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["c", "b", "a"]);
+        // Nothing new: no re-sort.
+        assert!(!update_dir_sizes(&mut entries, by_size, &counted));
+        // Sorted by name: sizes are set but the order stays.
+        let mut entries = vec![dir("a", 96), dir("c", 96)];
+        assert!(!update_dir_sizes(&mut entries, fs::Sort::default(), &counted));
+        assert_eq!(entries[1].size, 5000);
     }
 }
