@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3
 
 - **Folder sizes:** folders show the size of everything inside them, in the Size column and the Details card, like `du`. fm counts them in the background, the hovered folder first; a big folder shows its running total (`3.1G…`) until it is done. Sizes are remembered for 5 minutes, and `R` counts again. Links aren't followed and other disks aren't entered. To turn it off (for slow network drives), untick Settings → General → Folder sizes or set `folder_sizes = false`; folders then show their item count as before.
 - **Big preview (`Space`) fits its content:** the window is as large as what it shows (a picture at its own size, a short file, a few folders) instead of always filling fm, and it keeps its size while the next item loads.

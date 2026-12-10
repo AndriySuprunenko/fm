@@ -1,6 +1,6 @@
 [package]
 name = "fm"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "Keyboard-first GUI file manager with vim keys (yazi-like)"
 license = "MIT"
