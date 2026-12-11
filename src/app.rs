@@ -1067,7 +1067,7 @@ impl App {
                     record: None,
                 };
                 // `sh -c` lets FM_EDITOR contain arguments, e.g. "kitty nvim".
-                let status = Command::new("sh")
+                let status = crate::shellpath::command("sh")
                     .arg("-c")
                     .arg(format!("{editor} \"$1\""))
                     .arg("sh")
@@ -1111,7 +1111,7 @@ impl App {
         let targets = self.targets();
         let cwd = self.cwd.clone();
         self.spawn_detachable(desc.clone(), move || {
-            let output = Command::new("sh")
+            let output = crate::shellpath::command("sh")
                 .arg("-c")
                 .arg(&cmd)
                 .arg("sh")
@@ -1147,7 +1147,7 @@ impl App {
     /// for), else the system's default text editor.
     pub fn edit_file(&mut self, path: &Path, editor: Option<&str>) {
         let result = match editor {
-            Some(ed) => Command::new("sh")
+            Some(ed) => crate::shellpath::command("sh")
                 .arg("-c")
                 .arg(format!("{ed} \"$1\""))
                 .arg("sh")
@@ -1738,7 +1738,11 @@ mod dir_size_tests {
         assert!(!update_dir_sizes(&mut entries, by_size, &counted));
         // Sorted by name: sizes are set but the order stays.
         let mut entries = vec![dir("a", 96), dir("c", 96)];
-        assert!(!update_dir_sizes(&mut entries, fs::Sort::default(), &counted));
+        assert!(!update_dir_sizes(
+            &mut entries,
+            fs::Sort::default(),
+            &counted
+        ));
         assert_eq!(entries[1].size, 5000);
     }
 }

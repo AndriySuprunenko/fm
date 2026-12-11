@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: commands from the config (`[[run]]`, `[open]`, the editor) sometimes failed with "kitty: command not found" when fm was opened from the Dock or Finder. fm asks your shell for its PATH, but gave up after 3 seconds and blocked startup meanwhile; a slow shell config (oh-my-zsh, nvm, an update check) made it miss. Now it asks in the background with up to 20 seconds, and commands always get Homebrew's folders (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin` and `~/.cargo/bin` too.
+
 ## 0.4.4
 
 - **Sorting by size (`os`) uses folder sizes:** folders are ordered by the size of everything inside them (still before the files), and move into place as their sizes are counted. The cursor stays on the same item.

@@ -115,7 +115,7 @@ pub fn open_with(program: &str, files: &[PathBuf]) -> std::io::Result<()> {
         } else {
             format!("{program} \"$@\"")
         };
-        let mut c = Command::new("sh");
+        let mut c = crate::shellpath::command("sh");
         c.arg("-c").arg(script).arg("sh").args(files);
         if let Some(dir) = files.first().and_then(|f| f.parent()) {
             c.current_dir(dir);

@@ -17,6 +17,7 @@ mod ops;
 mod places;
 mod preview;
 mod settings;
+mod shellpath;
 mod style;
 mod themes;
 mod thumbs;
@@ -34,9 +35,8 @@ use gui::Gui;
 
 fn main() -> Result<()> {
     let as_app = launched_as_app();
-    if as_app {
-        import_login_path();
-    }
+    // Commands from the config need the PATH a terminal has.
+    shellpath::init(as_app);
     // Old macOS versions pass a "-psn_…" argument to apps opened from Finder.
     let arg = std::env::args().skip(1).find(|a| !a.starts_with("-psn_"));
     let cwd = std::env::current_dir().ok();
@@ -120,48 +120,4 @@ fn app_icon(as_app: bool) -> egui::IconData {
 /// Running from inside `fm.app` (Finder, Dock, Spotlight, `open -a fm`)?
 pub fn launched_as_app() -> bool {
     std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
-}
-
-/// Apps started by macOS get a minimal PATH (`/usr/bin:/bin:…`), so commands
-/// from the config like `kitty`, `code` or `nvim` would not be found. Ask the
-/// user's shell for the PATH a terminal would have, and use that.
-fn import_login_path() {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    const MARK: &str = "__FM_PATH__";
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    // -i -l: read the same startup files as a terminal (PATH is often set in
-    // ~/.zshrc). The markers skip anything those files print.
-    let script = format!("printf '{MARK}%s{MARK}' \"$PATH\"");
-    let Ok(mut child) = Command::new(&shell)
-        .args(["-ilc", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-    // A slow or stuck shell config must not keep fm from starting.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                return;
-            }
-        }
-    }
-    let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut out);
-    }
-    if let Some(path) = out.split(MARK).nth(1).filter(|p| !p.is_empty()) {
-        // SAFETY: called at the very start of main, before any other thread exists.
-        unsafe { std::env::set_var("PATH", path) };
-    }
 }
