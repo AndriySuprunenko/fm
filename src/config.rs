@@ -93,7 +93,8 @@ pub const SYSTEM_MODE: &str = "system";
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ThemeConfig {
-    /// A theme preset, or "system" to switch between `light` and `dark`.
+    /// A theme preset, or "system" (the default) to switch between `light`
+    /// and `dark`.
     pub mode: Option<String>,
     /// The preset for the system's light mode, with `mode = "system"`.
     pub light: Option<String>,
@@ -116,7 +117,7 @@ pub struct ThemeConfig {
 
 impl ThemeConfig {
     pub fn follows_system(&self) -> bool {
-        self.mode.as_deref() == Some(SYSTEM_MODE)
+        self.mode.as_deref().is_none_or(|m| m == SYSTEM_MODE)
     }
 
     /// The preset to use while the system is in dark (or light) mode.
@@ -376,8 +377,8 @@ pub fn template() -> String {
 #                                  # \\ switches; fm remembers the last one
 
 [theme]
-# mode = "dark"             # a theme preset: window, folder, icon and code colors,
-#                           # or "system" to follow the system's light / dark mode
+# mode = "system"           # follow the system's light / dark mode, or a theme
+#                           # preset: window, folder, icon and code colors
 # light = "light"           # with mode = "system": the theme for light mode…
 # dark = "dark"             # …and the one for dark mode
 "##,
@@ -529,6 +530,11 @@ mod tests {
         let (c, w) = parse("[theme]\nmode = \"system\"\nlight = \"rose-pine-dawn\"\n");
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.theme.preset(false).name, "rose-pine-dawn");
+        assert_eq!(c.theme.preset(true).name, "dark");
+        // The default, too.
+        let (c, _) = parse("[theme]\nopacity = 0.9\n");
+        assert!(c.theme.follows_system());
+        assert_eq!(c.theme.preset(false).name, "light");
         assert_eq!(c.theme.preset(true).name, "dark");
         // A fixed theme ignores the system, and `light` / `dark`.
         let (c, _) = parse("[theme]\nmode = \"nord\"\nlight = \"light\"\n");

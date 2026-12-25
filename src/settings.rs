@@ -461,7 +461,7 @@ impl Settings {
         let t = table(doc, "theme");
         form(ui, "theme_form", |ui| {
             let mode = str_of(t.get("mode"));
-            let system = mode == config::SYSTEM_MODE;
+            let system = mode.is_empty() || mode == config::SYSTEM_MODE;
             let theme = crate::themes::get(&mode);
             row(ui, "Theme", |ui| {
                 let current = (!system).then_some(theme);

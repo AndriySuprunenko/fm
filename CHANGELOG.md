@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7
+
+- **fm follows the system's light / dark mode by default:** if you never picked a theme, fm now uses its light theme while macOS is in light mode, instead of always the dark one. A theme you picked stays. To keep fm dark, choose fm Dark in Settings → Appearance → Theme, or set `mode = "dark"` under `[theme]`.
+
 ## 0.4.6
 
 - **The theme can follow the system's light / dark mode:** pick "Same as system" in Settings → Appearance → Theme, or set `mode = "system"` under `[theme]`. fm then switches when macOS does, including the automatic switch between day and night. Choose any preset for each: `light = "catppuccin-latte"`, `dark = "nord"` (by default fm's own light and dark).
