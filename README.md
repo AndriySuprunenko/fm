@@ -37,7 +37,8 @@ not a terminal app. You never need the mouse, but it still works.
   code previews to match: fm's own dark, light and classic, Tokyo Night,
   Catppuccin (Mocha, Macchiato, Latte), Kanagawa, Rosé Pine (and Dawn),
   Gruvbox (dark, light), Nord, Dracula, One Dark and Solarized (dark,
-  light). Pick one in Settings (`⌘,`) or with `theme.mode` in the config.
+  light). Pick one in Settings (`⌘,`) or with `theme.mode` in the config, or
+  let fm follow the system's light / dark mode with a theme for each.
 
   ![All theme presets](docs/screenshots/themes.jpg)
 - **Three views (`\`):** columns (parent / current / preview), where the
@@ -217,6 +218,9 @@ left_pane = "parent"    # parent folder instead of the Places sidebar
 
 [theme]
 mode = "tokyo-night"    # a preset: dark, light, catppuccin-mocha, kanagawa, rose-pine …
+# mode = "system"       # or follow the system's light / dark mode, with:
+# light = "catppuccin-latte"
+# dark = "nord"
 syntax = "base16-ocean.dark"
 dir = "#9fb4ff"
 opacity = 0.85          # see-through window…

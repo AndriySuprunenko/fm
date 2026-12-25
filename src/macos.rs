@@ -93,6 +93,15 @@ pub fn set_blur(radius: u32) {
     }
 }
 
+/// Whether macOS is in dark mode right now. This is the app's appearance,
+/// which follows the system (also on the "Auto" setting); fm only ever
+/// changes its window's.
+pub fn system_dark() -> Option<bool> {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    let name = app.effectiveAppearance().name();
+    Some(name.to_string().contains("Dark"))
+}
+
 /// Install the reopen handler once. AppKit installs its own handlers while
 /// launching, so this has to run after that (the first close is late enough).
 fn listen_for_reopen(ctx: &eframe::egui::Context) {

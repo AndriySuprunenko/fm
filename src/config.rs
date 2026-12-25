@@ -87,11 +87,18 @@ impl Default for General {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// `theme.mode` that follows the system's light / dark setting.
+pub const SYSTEM_MODE: &str = "system";
+
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ThemeConfig {
-    /// "dark", "light" or "classic".
+    /// A theme preset, or "system" to switch between `light` and `dark`.
     pub mode: Option<String>,
+    /// The preset for the system's light mode, with `mode = "system"`.
+    pub light: Option<String>,
+    /// The preset for the system's dark mode, with `mode = "system"`.
+    pub dark: Option<String>,
     /// Syntax highlighting theme for previews.
     pub syntax: Option<String>,
     pub dir: Option<String>,
@@ -105,6 +112,27 @@ pub struct ThemeConfig {
     pub opacity: Option<f32>,
     /// Blur behind a see-through window (macOS), 0 – 64.
     pub blur: Option<u32>,
+}
+
+impl ThemeConfig {
+    pub fn follows_system(&self) -> bool {
+        self.mode.as_deref() == Some(SYSTEM_MODE)
+    }
+
+    /// The preset to use while the system is in dark (or light) mode.
+    pub fn preset(&self, system_dark: bool) -> &'static crate::themes::Theme {
+        let name = match (self.follows_system(), system_dark) {
+            (false, _) => self.mode.as_deref().unwrap_or("dark"),
+            (true, true) => valid_or(self.dark.as_deref(), "dark"),
+            (true, false) => valid_or(self.light.as_deref(), "light"),
+        };
+        crate::themes::get(name)
+    }
+}
+
+/// `name` if there is such a preset, or `default`.
+fn valid_or<'a>(name: Option<&'a str>, default: &'a str) -> &'a str {
+    name.filter(|n| crate::themes::exists(n)).unwrap_or(default)
 }
 
 /// `"j"` or `["j", "<Down>"]`.
@@ -225,11 +253,16 @@ impl Config {
                 }
             }
         }
-        if let Some(mode) = &t.mode {
-            if !crate::themes::exists(mode) {
-                let names: Vec<&str> = crate::themes::THEMES.iter().map(|t| t.name).collect();
+        for (key, value) in [("mode", &t.mode), ("light", &t.light), ("dark", &t.dark)] {
+            let Some(name) = value else { continue };
+            let system = key == "mode" && name == SYSTEM_MODE;
+            if !system && !crate::themes::exists(name) {
+                let mut names: Vec<&str> = crate::themes::THEMES.iter().map(|t| t.name).collect();
+                if key == "mode" {
+                    names.insert(0, SYSTEM_MODE);
+                }
                 w.push(format!(
-                    "theme.mode: expected one of {}, got {mode:?}",
+                    "theme.{key}: expected one of {}, got {name:?}",
                     names.join(", ")
                 ));
             }
@@ -343,7 +376,10 @@ pub fn template() -> String {
 #                                  # \\ switches; fm remembers the last one
 
 [theme]
-# mode = "dark"             # a theme preset: window, folder, icon and code colors
+# mode = "dark"             # a theme preset: window, folder, icon and code colors,
+#                           # or "system" to follow the system's light / dark mode
+# light = "light"           # with mode = "system": the theme for light mode…
+# dark = "dark"             # …and the one for dark mode
 "##,
     );
     let names: Vec<&str> = crate::themes::THEMES.iter().map(|t| t.name).collect();
@@ -486,6 +522,22 @@ mod tests {
         let (cfg, w) = parse("[keymap]\ndown = \"n\"\nup = [\"e\", \"<Up>\"]\n");
         assert!(w.is_empty());
         assert_eq!(cfg.keymap["up"].list(), ["e", "<Up>"]);
+    }
+
+    #[test]
+    fn system_mode_picks_a_preset_for_light_and_dark() {
+        let (c, w) = parse("[theme]\nmode = \"system\"\nlight = \"rose-pine-dawn\"\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.theme.preset(false).name, "rose-pine-dawn");
+        assert_eq!(c.theme.preset(true).name, "dark");
+        // A fixed theme ignores the system, and `light` / `dark`.
+        let (c, _) = parse("[theme]\nmode = \"nord\"\nlight = \"light\"\n");
+        assert_eq!(c.theme.preset(false).name, "nord");
+        assert_eq!(c.theme.preset(true).name, "nord");
+        // An unknown name is reported, and stays light for light mode.
+        let (c, w) = parse("[theme]\nmode = \"system\"\nlight = \"system\"\n");
+        assert!(w[0].starts_with("theme.light"), "{w:?}");
+        assert_eq!(c.theme.preset(false).name, "light");
     }
 
     #[test]

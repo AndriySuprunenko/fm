@@ -61,8 +61,8 @@ impl Colors {
         }
     }
 
-    fn from_config(t: &ThemeConfig) -> Self {
-        let d = Self::defaults(crate::themes::get(t.mode.as_deref().unwrap_or("dark")));
+    fn from_config(t: &ThemeConfig, theme: &crate::themes::Theme) -> Self {
+        let d = Self::defaults(theme);
         let palette = d.palette;
         let pick = |v: Option<&String>, default: Color32| {
             v.and_then(|s| config::parse_color(s).ok())
@@ -94,6 +94,17 @@ impl Colors {
     fn icon(&self, kind: Kind) -> Color32 {
         self.icons[kind as usize]
     }
+}
+
+/// Whether the system is in dark mode (yes if it doesn't say).
+fn system_dark(ctx: &Context) -> bool {
+    // Asked directly: fm gives its window a fixed look to match the theme,
+    // and winit then stops reporting system changes.
+    #[cfg(target_os = "macos")]
+    if let Some(dark) = crate::macos::system_dark() {
+        return dark;
+    }
+    ctx.system_theme() != Some(egui::Theme::Light)
 }
 
 /// What a right-click menu item does.
@@ -294,8 +305,11 @@ pub struct Gui {
     /// j / k / Ctrl-d … typed in the help or Settings window: how far to
     /// scroll it on the next frame (egui's sign: positive moves up).
     overlay_scroll: f32,
-    /// `theme.mode`, for the Settings window's default colors.
-    theme_mode: String,
+    /// The `[theme]` section, to apply again when the system switches
+    /// between light and dark.
+    theme_config: ThemeConfig,
+    /// The preset in use.
+    theme: &'static crate::themes::Theme,
     /// Set after navigation so the hovered row is scrolled into view.
     scroll_to_cursor: bool,
     /// How many rows fit in the middle pane (for <C-d>, <C-f>, ...).
@@ -440,7 +454,8 @@ impl Gui {
             show_help: false,
             settings: None,
             overlay_scroll: 0.0,
-            theme_mode: String::new(),
+            theme_config: ThemeConfig::default(),
+            theme: &crate::themes::THEMES[0],
             scroll_to_cursor: true,
             page_rows: 20,
             finder: None,
@@ -487,17 +502,9 @@ impl Gui {
         warnings.extend(keymap_warnings);
         self.keys = KeyParser::new(keymap);
 
-        self.colors = Colors::from_config(&cfg.theme);
-        self.theme_mode = cfg.theme.mode.clone().unwrap_or_default();
-        let light = !self.colors.palette.dark;
-        ctx.set_visuals(self.colors.palette.visuals());
-        // Traffic lights and system UI follow fm's theme, not the system one.
-        let theme = if light {
-            egui::SystemTheme::Light
-        } else {
-            egui::SystemTheme::Dark
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
+        self.blur = cfg.theme.blur.unwrap_or(0).min(64);
+        self.theme_config = cfg.theme;
+        self.apply_theme(ctx);
         ctx.set_zoom_factor(cfg.general.zoom.clamp(0.5, 3.0));
         if cfg.general.ratios.iter().all(|r| *r > 0.0) {
             self.ratios = cfg.general.ratios;
@@ -516,16 +523,12 @@ impl Gui {
             self.view = view;
         }
         self.left_places = cfg.general.left_pane != "parent";
-        self.blur = cfg.theme.blur.unwrap_or(0).min(64);
         self.app.openers = crate::opener::Openers::from_config(&cfg.open)
             .0
             .with_defaults();
         self.config_editor = cfg.general.editor.filter(|e| !e.trim().is_empty());
         self.app.set_show_hidden(cfg.general.show_hidden);
         self.folder_sizes = cfg.general.folder_sizes;
-        let default_syntax = crate::themes::get(&self.theme_mode).syntax;
-        self.app
-            .set_syntax_theme(cfg.theme.syntax.as_deref().unwrap_or(default_syntax));
 
         if let Some(first) = warnings.first() {
             let more = if warnings.len() > 1 {
@@ -536,6 +539,40 @@ impl Gui {
             self.app.error = Some(format!("config: {first}{more}"));
         }
         self.config_warnings = warnings;
+    }
+
+    /// Set the colors from `[theme]`, for the system's current mode.
+    fn apply_theme(&mut self, ctx: &Context) {
+        let t = &self.theme_config;
+        self.theme = t.preset(system_dark(ctx));
+        self.colors = Colors::from_config(t, self.theme);
+        // egui keeps a style for each of its two modes; fm's colors go in
+        // both, so it doesn't matter which one egui thinks is on.
+        let visuals = self.colors.palette.visuals();
+        ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+        ctx.set_visuals_of(egui::Theme::Light, visuals);
+        // egui passes this on to the window: traffic lights and system UI
+        // follow fm's theme. Outside macOS a window with a fixed theme no
+        // longer hears about system changes, so there it stays on "system".
+        ctx.set_theme(if t.follows_system() && !cfg!(target_os = "macos") {
+            egui::ThemePreference::System
+        } else if self.colors.palette.dark {
+            egui::ThemePreference::Dark
+        } else {
+            egui::ThemePreference::Light
+        });
+        let syntax = t.syntax.as_deref().unwrap_or(self.theme.syntax);
+        self.app.set_syntax_theme(syntax);
+    }
+
+    /// `theme.mode = "system"`: switch themes when the system does.
+    fn follow_system_theme(&mut self, ctx: &Context) {
+        if self.theme_config.follows_system()
+            && self.theme_config.preset(system_dark(ctx)).name != self.theme.name
+        {
+            self.apply_theme(ctx);
+            ctx.request_repaint(); // this frame began with the old style
+        }
     }
 
     /// Re-read the config file and apply it.
@@ -614,7 +651,7 @@ impl Gui {
         let Some(settings) = &mut self.settings else {
             return;
         };
-        let d = Colors::defaults(crate::themes::get(&self.theme_mode));
+        let d = Colors::defaults(self.theme);
         let defaults = crate::settings::ColorDefaults {
             accents: [d.dir, d.link, d.mark, d.yank, d.cut],
             icons: d.icons,
@@ -4595,6 +4632,7 @@ impl eframe::App for Gui {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.follow_system_theme(&ctx);
         // Applied here rather than with the config: the window has to exist.
         if self.blur_applied != Some(self.blur) {
             #[cfg(target_os = "macos")]

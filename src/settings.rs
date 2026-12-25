@@ -461,35 +461,56 @@ impl Settings {
         let t = table(doc, "theme");
         form(ui, "theme_form", |ui| {
             let mode = str_of(t.get("mode"));
+            let system = mode == config::SYSTEM_MODE;
             let theme = crate::themes::get(&mode);
             row(ui, "Theme", |ui| {
-                egui::ComboBox::from_id_salt("mode")
-                    .selected_text(theme.label)
-                    .width(220.0)
-                    .height(420.0)
-                    .show_ui(ui, |ui| {
-                        for (i, t2) in crate::themes::THEMES.iter().enumerate() {
-                            // fm's own three first, then the presets.
-                            if i == 3 {
-                                ui.separator();
-                            }
-                            let picked = ui
-                                .add(egui::Button::selectable(t2.name == theme.name, t2.label))
-                                .on_hover_ui(|ui| swatch(ui, t2));
-                            if picked.clicked() && t2.name != theme.name {
-                                set(t, "mode", t2.name.into());
-                                // The preset's code colors come with it.
-                                remove(t, "syntax");
-                                changed = true;
-                            }
-                        }
-                    });
-                swatch(ui, theme);
+                let current = (!system).then_some(theme);
+                match theme_picker(ui, "mode", current, true) {
+                    Some(Picked::System) => {
+                        follow_system(t, theme);
+                        changed = true;
+                    }
+                    Some(Picked::Preset(name)) => {
+                        set(t, "mode", name.into());
+                        // The preset's code colors come with it.
+                        remove(t, "syntax");
+                        changed = true;
+                    }
+                    None => {}
+                }
+                if !system {
+                    swatch(ui, theme);
+                }
             });
+            if system {
+                for (key, label) in [("light", "In light mode"), ("dark", "In dark mode")] {
+                    let name = str_of(t.get(key));
+                    let name = if crate::themes::exists(&name) {
+                        name.as_str()
+                    } else {
+                        key // the default presets are called "light" and "dark"
+                    };
+                    let theme = crate::themes::get(name);
+                    row(ui, label, |ui| {
+                        if let Some(Picked::Preset(name)) =
+                            theme_picker(ui, key, Some(theme), false)
+                        {
+                            set(t, key, name.into());
+                            remove(t, "syntax");
+                            changed = true;
+                        }
+                        swatch(ui, theme);
+                    });
+                }
+            }
 
             let syntax = str_of(t.get("syntax"));
             row(ui, "Code previews", |ui| {
-                let same = format!("Same as theme ({})", theme.syntax);
+                let same = if system {
+                    "Same as theme".to_string()
+                } else {
+                    format!("Same as theme ({})", theme.syntax)
+                };
                 let shown = if syntax.is_empty() {
                     same.as_str()
                 } else {
@@ -988,6 +1009,65 @@ fn color_row(
     changed
 }
 
+enum Picked {
+    System,
+    Preset(&'static str),
+}
+
+/// A drop-down of the theme presets, with "Same as system" on top if
+/// `system`. `current` is the selected preset (`None`: the system's).
+/// Returns a new choice.
+fn theme_picker(
+    ui: &mut Ui,
+    id: &str,
+    current: Option<&crate::themes::Theme>,
+    system: bool,
+) -> Option<Picked> {
+    const SAME: &str = "Same as system";
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current.map_or(SAME, |t| t.label))
+        .width(220.0)
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            if system {
+                let same = ui.selectable_label(current.is_none(), SAME);
+                if same.clicked() && current.is_some() {
+                    picked = Some(Picked::System);
+                }
+                ui.separator();
+            }
+            for (i, t) in crate::themes::THEMES.iter().enumerate() {
+                // fm's own three first, then the presets.
+                if i == 3 {
+                    ui.separator();
+                }
+                let selected = current.is_some_and(|c| c.name == t.name);
+                let button = ui
+                    .add(egui::Button::selectable(selected, t.label))
+                    .on_hover_ui(|ui| swatch(ui, t));
+                if button.clicked() && !selected {
+                    picked = Some(Picked::Preset(t.name));
+                }
+            }
+        });
+    picked
+}
+
+/// Switch to `mode = "system"`, keeping the theme in use for the mode it
+/// suits (Nord stays on as the dark theme).
+fn follow_system(t: &mut dyn toml_edit::TableLike, current: &crate::themes::Theme) {
+    let key = if current.palette.dark {
+        "dark"
+    } else {
+        "light"
+    };
+    set(t, key, current.name.into());
+    set(t, "mode", config::SYSTEM_MODE.into());
+    // Code colors picked for one theme would be unreadable on the other.
+    remove(t, "syntax");
+}
+
 /// A theme's colors as a row of dots: background, then the accents.
 fn swatch(ui: &mut Ui, theme: &crate::themes::Theme) {
     let p = &theme.palette;
@@ -1047,6 +1127,16 @@ mod tests {
         let mut d = doc("[theme]\n# dir = \"#fff\"\nsyntax = \"x\"\nblur = 3\n");
         remove(table(&mut d, "theme"), "syntax");
         assert_eq!(d.to_string(), "[theme]\n# dir = \"#fff\"\nblur = 3\n");
+    }
+
+    #[test]
+    fn following_the_system_keeps_the_current_theme() {
+        let mut d = doc("[theme]\nmode = \"nord\"\nsyntax = \"Nord\"\n");
+        follow_system(table(&mut d, "theme"), crate::themes::get("nord"));
+        assert_eq!(
+            d.to_string(),
+            "[theme]\nmode = \"system\"\ndark = \"nord\"\n"
+        );
     }
 
     #[test]

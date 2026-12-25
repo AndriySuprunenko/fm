@@ -1,6 +1,6 @@
 [package]
 name = "fm"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2024"
 description = "Keyboard-first GUI file manager with vim keys (yazi-like)"
 license = "MIT"
@@ -26,7 +26,7 @@ trash = "5.4.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSEvent", "NSGraphicsContext", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSImage", "NSWorkspace", "NSScreen"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSAppearance", "NSResponder", "NSWindow", "NSView", "NSEvent", "NSGraphicsContext", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSImage", "NSWorkspace", "NSScreen"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSError", "NSString", "NSArray", "NSGeometry", "NSObjCRuntime", "NSProcessInfo", "NSDictionary"] }
 
 # Optimize dependencies even in debug builds: image decoding and syntax
