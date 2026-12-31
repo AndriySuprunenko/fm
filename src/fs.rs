@@ -61,14 +61,21 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
         .filter_map(|e| {
             let path = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            let is_symlink = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+            // The entry's own metadata. One `stat` per file is enough; only
+            // links need a second one, for what they point at.
+            let own = e.metadata().ok();
+            let is_symlink = own.as_ref().is_some_and(|m| m.is_symlink());
             // fs::metadata follows symlinks, so a link to a dir counts as a dir.
-            let meta = fs::metadata(&path).ok();
+            let meta = if is_symlink {
+                fs::metadata(&path).ok()
+            } else {
+                own.clone()
+            };
             let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             let modified = meta.as_ref().and_then(|m| m.modified().ok());
             // The entry's own flags, not its link target's.
-            let hidden = is_hidden(&name, e.metadata().ok().as_ref());
+            let hidden = is_hidden(&name, own.as_ref());
             Some(Entry {
                 name,
                 path,
@@ -85,9 +92,16 @@ pub fn read_dir(path: &Path, show_hidden: bool) -> std::io::Result<Vec<Entry>> {
     entries.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| name_order(&a.name, &b.name))
     });
     Ok(entries)
+}
+
+/// Case-insensitive order, without building lowercase copies of the names
+/// for every comparison (that was most of the time spent on big folders).
+fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let lower = |s| str::chars(s).flat_map(char::to_lowercase);
+    lower(a).cmp(lower(b))
 }
 
 /// What folders are sorted by. Folders always come before files.
@@ -250,7 +264,7 @@ pub fn sort(entries: &mut [Entry], sort: Sort) {
             SortBy::Size => b.size.cmp(&a.size),
             SortBy::Kind => kind(a).cmp(&kind(b)),
         };
-        let name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        let name = || name_order(&a.name, &b.name);
         let order = if sort.by == SortBy::Name {
             name()
         } else {

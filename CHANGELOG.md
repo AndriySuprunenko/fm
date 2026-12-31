@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8
+
+- **Mono theme:** charcoal background, white text and soft muted colors, with a matching code theme. Set `mode = "mono"` (or `dark = "mono"`) under `[theme]`, or pick it in Settings.
+- **Faster with big folders:** only the rows on screen are drawn, so scrolling a folder with thousands of files stays smooth; folders open about twice as fast. In the grid view, jumping with `G` now always scrolls to the cursor.
+- Release builds are smaller and faster (link-time optimisation).
+
 ## 0.4.7
 
 - **fm follows the system's light / dark mode by default:** if you never picked a theme, fm now uses its light theme while macOS is in light mode, instead of always the dark one. A theme you picked stays. To keep fm dark, choose fm Dark in Settings → Appearance → Theme, or set `mode = "dark"` under `[theme]`.

@@ -136,14 +136,20 @@ fn run(shared: &(Mutex<State>, Condvar)) {
     }
 }
 
-#[cfg(unix)]
 fn device(p: &Path) -> Option<u64> {
+    std::fs::symlink_metadata(p)
+        .ok()
+        .and_then(|m| device_of(&m))
+}
+
+#[cfg(unix)]
+fn device_of(m: &std::fs::Metadata) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(p).ok().map(|m| m.dev())
+    Some(m.dev())
 }
 
 #[cfg(not(unix))]
-fn device(_: &Path) -> Option<u64> {
+fn device_of(_: &std::fs::Metadata) -> Option<u64> {
     None
 }
 
@@ -157,7 +163,7 @@ fn walk(dir: &Path, dev: Option<u64>, total: &mut u64, tick: &mut dyn FnMut(u64)
     for entry in rd.flatten() {
         let Ok(meta) = entry.metadata() else { continue }; // does not follow links
         if meta.is_dir() {
-            if dev.is_some() && device(&entry.path()) != dev {
+            if dev.is_some() && device_of(&meta) != dev {
                 continue; // a mounted disk
             }
             if !walk(&entry.path(), dev, total, tick) {

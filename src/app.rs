@@ -653,7 +653,16 @@ impl App {
     /// sorted by size, sort it again so they take their place among the
     /// other folders. The cursor stays on the same item.
     pub fn apply_dir_sizes(&mut self, size: impl Fn(&Path) -> Option<u64>) {
+        // Only the size order needs them; rows ask `DirSizes` themselves.
+        let by_size = |s: fs::Sort| s.by == fs::SortBy::Size;
+        let other_by_size = self
+            .other
+            .as_ref()
+            .is_some_and(|o| by_size(self.sorts.get(&o.slot.cwd)));
         let sort = self.sort();
+        if !by_size(sort) && !other_by_size {
+            return;
+        }
         let hovered = self.hovered().map(|e| e.path.clone());
         if update_dir_sizes(&mut self.entries, sort, &size) {
             if let Some(i) = hovered.and_then(|p| self.entries.iter().position(|e| e.path == p)) {

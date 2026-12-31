@@ -172,6 +172,7 @@ pub const SYNTAX_THEMES: &[&str] = &[
     "base16-ocean.light",
     "InspiredGitHub",
     "GitHub",
+    "Mono",
     "Tokyo Night",
     "Catppuccin Mocha",
     "Catppuccin Macchiato",

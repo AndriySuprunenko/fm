@@ -33,10 +33,10 @@ not a terminal app. You never need the mouse, but it still works.
   Previews load in the background and are cached. A details card under
   the preview shows the type, size, pixel size or line count, date and
   permissions.
-- **Themes:** 17 presets that color the whole app, folders, file icons and
+- **Themes:** 18 presets that color the whole app, folders, file icons and
   code previews to match: fm's own dark, light and classic, Tokyo Night,
   Catppuccin (Mocha, Macchiato, Latte), Kanagawa, Rosé Pine (and Dawn),
-  Gruvbox (dark, light), Nord, Dracula, One Dark and Solarized (dark,
+  Gruvbox (dark, light), Nord, Dracula, One Dark, Mono and Solarized (dark,
   light). Pick one in Settings (`⌘,`) or with `theme.mode` in the config. By
   default fm follows the system's light / dark mode, and you can pick a theme
   for each.

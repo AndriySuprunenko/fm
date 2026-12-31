@@ -2226,26 +2226,26 @@ impl Gui {
 
     fn parent_pane(&self, ui: &mut Ui) -> Option<Click> {
         let mut click = None;
-        ScrollArea::vertical()
-            .id_salt("parent")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                for (i, e) in self.app.parent_entries.iter().enumerate() {
-                    let style = RowStyle {
-                        selected: i == self.app.parent_cursor,
-                        marked: self.app.is_marked(&e.path),
-                        ..Default::default()
-                    };
-                    let resp = entry_row(ui, e, style, &self.colors);
-                    self.drop_target(&resp, e);
-                    if style.selected && self.scroll_to_cursor {
-                        resp.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if resp.clicked() {
-                        click = Some(Click::Reveal(e.path.clone()));
-                    }
+        let entries = &self.app.parent_entries;
+        let follow = self
+            .scroll_to_cursor
+            .then_some((self.app.parent_cursor, Some(egui::Align::Center)));
+        let area = ScrollArea::vertical().id_salt("parent").auto_shrink(false);
+        show_list(ui, area, ROW_HEIGHT, entries.len(), follow, |ui, range| {
+            for i in range {
+                let e = &entries[i];
+                let style = RowStyle {
+                    selected: i == self.app.parent_cursor,
+                    marked: self.app.is_marked(&e.path),
+                    ..Default::default()
+                };
+                let resp = entry_row(ui, e, style, &self.colors);
+                self.drop_target(&resp, e);
+                if resp.clicked() {
+                    click = Some(Click::Reveal(e.path.clone()));
                 }
-            });
+            }
+        });
         click
     }
 
@@ -2298,47 +2298,43 @@ impl Gui {
             let scroll_to_cursor = self.scroll_to_cursor;
             let colors = &self.colors;
             let zones = &self.drop_zones;
-            ScrollArea::vertical()
-                .id_salt("grid")
-                .auto_shrink(false)
-                .show_rows(ui, TILE_H, rows, |ui, range| {
-                    for r in range {
-                        let (row_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(tile_w * cols as f32, TILE_H),
-                            Sense::hover(),
+            let follow = scroll_to_cursor.then_some((app.cursor / cols, None));
+            let area = ScrollArea::vertical().id_salt("grid").auto_shrink(false);
+            show_list(ui, area, TILE_H, rows, follow, |ui, range| {
+                for r in range {
+                    let (row_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(tile_w * cols as f32, TILE_H),
+                        Sense::hover(),
+                    );
+                    for c in 0..cols {
+                        let i = r * cols + c;
+                        let Some(e) = app.entries.get(i) else { break };
+                        let rect = egui::Rect::from_min_size(
+                            row_rect.min + egui::vec2(c as f32 * tile_w, 0.0),
+                            egui::vec2(tile_w, TILE_H),
                         );
-                        for c in 0..cols {
-                            let i = r * cols + c;
-                            let Some(e) = app.entries.get(i) else { break };
-                            let rect = egui::Rect::from_min_size(
-                                row_rect.min + egui::vec2(c as f32 * tile_w, 0.0),
-                                egui::vec2(tile_w, TILE_H),
-                            );
-                            let resp = ui.interact(
-                                rect,
-                                egui::Id::unique(("tile", i)),
-                                Sense::click_and_drag(),
-                            );
-                            let thumb = (!e.is_dir && crate::preview::has_thumbnail(&e.path))
-                                .then(|| thumbs.get(&e.path))
-                                .flatten();
-                            grid_tile(ui, rect, &resp, e, style_of(i, e), thumb, colors);
-                            drag_source(&resp, app, &e.path);
-                            if e.is_dir {
-                                zones.borrow_mut().push((rect, e.path.clone()));
-                            }
-                            if i == app.cursor && scroll_to_cursor {
-                                ui.scroll_to_rect(rect, None);
-                            }
-                            if resp.double_clicked() {
-                                click = Some(Click::Enter);
-                            } else if resp.clicked() {
-                                click = Some(Click::Select(i));
-                            }
-                            entry_menu(&resp, i, e, &mut click);
+                        let resp = ui.interact(
+                            rect,
+                            egui::Id::unique(("tile", i)),
+                            Sense::click_and_drag(),
+                        );
+                        let thumb = (!e.is_dir && crate::preview::has_thumbnail(&e.path))
+                            .then(|| thumbs.get(&e.path))
+                            .flatten();
+                        grid_tile(ui, rect, &resp, e, style_of(i, e), thumb, colors);
+                        drag_source(&resp, app, &e.path);
+                        if e.is_dir {
+                            zones.borrow_mut().push((rect, e.path.clone()));
                         }
+                        if resp.double_clicked() {
+                            click = Some(Click::Enter);
+                        } else if resp.clicked() {
+                            click = Some(Click::Select(i));
+                        }
+                        entry_menu(&resp, i, e, &mut click);
                     }
-                });
+                }
+            });
             return click;
         }
         let list = matches!(self.view, View::Columns | View::Split);
@@ -2347,11 +2343,19 @@ impl Gui {
                 click = Some(Click::Sort(by));
             }
         }
-        ScrollArea::vertical()
-            .id_salt("current")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                for (i, e) in app.entries.iter().enumerate() {
+        let area = ScrollArea::vertical().id_salt("current").auto_shrink(false);
+        let follow = self.scroll_to_cursor.then_some((app.cursor, None));
+        // Only the rows on screen are built, so a huge folder costs no more
+        // per frame than a small one.
+        show_list(
+            ui,
+            area,
+            ROW_HEIGHT,
+            app.entries.len(),
+            follow,
+            |ui, range| {
+                for i in range {
+                    let e = &app.entries[i];
                     let style = RowStyle {
                         list,
                         stripe: list && i % 2 == 1,
@@ -2360,9 +2364,6 @@ impl Gui {
                     let resp = entry_row(ui, e, style, &self.colors);
                     drag_source(&resp, app, &e.path);
                     self.drop_target(&resp, e);
-                    if style.selected && self.scroll_to_cursor {
-                        resp.scroll_to_me(None);
-                    }
                     if resp.double_clicked() {
                         click = Some(Click::Enter);
                     } else if resp.clicked() {
@@ -2370,7 +2371,8 @@ impl Gui {
                     }
                     entry_menu(&resp, i, e, &mut click);
                 }
-            });
+            },
+        );
         click
     }
 
@@ -2808,11 +2810,17 @@ impl Gui {
             .clipboard
             .as_ref()
             .map(|cb| (cb.paths.iter().map(PathBuf::as_path).collect(), cb.cut));
-        ScrollArea::vertical()
-            .id_salt("other")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                for (i, e) in o.entries.iter().enumerate() {
+        let area = ScrollArea::vertical().id_salt("other").auto_shrink(false);
+        let follow = self.scroll_to_cursor.then_some((o.cursor, None));
+        show_list(
+            ui,
+            area,
+            ROW_HEIGHT,
+            o.entries.len(),
+            follow,
+            |ui, range| {
+                for i in range {
+                    let e = &o.entries[i];
                     let style = RowStyle {
                         selected: i == o.cursor,
                         active: false,
@@ -2842,9 +2850,6 @@ impl Gui {
                             egui::Stroke::new(1.0, self.colors.palette.selection),
                             egui::StrokeKind::Inside,
                         );
-                        if self.scroll_to_cursor {
-                            resp.scroll_to_me(None);
-                        }
                     }
                     if resp.double_clicked() {
                         click = Some(Click::OtherEnter(i));
@@ -2852,7 +2857,8 @@ impl Gui {
                         click = Some(Click::OtherSide(Some(i)));
                     }
                 }
-            });
+            },
+        );
         click
     }
 
@@ -2905,9 +2911,11 @@ impl Gui {
                 if let Some(parent) = entries[0].path.parent() {
                     thumbs.set_dir(parent);
                 }
-                let out = area.show(ui, |ui| {
-                    let cols = ((ui.available_width() / TILE_W).floor() as usize).max(1);
-                    for row in entries.chunks(cols) {
+                let cols = ((ui.available_width() / TILE_W).floor() as usize).max(1);
+                let rows = entries.len().div_ceil(cols);
+                let out = area.show_rows(ui, TILE_H, rows, |ui, range| {
+                    let shown = range.start * cols..(range.end * cols).min(entries.len());
+                    for row in entries[shown].chunks(cols) {
                         let (row_rect, _) = ui.allocate_exact_size(
                             egui::vec2(TILE_W * cols as f32, TILE_H),
                             Sense::hover(),
@@ -2943,8 +2951,8 @@ impl Gui {
                 }
             }
             Preview::Dir(entries) => {
-                let out = area.show(ui, |ui| {
-                    for e in entries {
+                let out = area.show_rows(ui, ROW_HEIGHT, entries.len(), |ui, range| {
+                    for e in &entries[range] {
                         let style = RowStyle {
                             marked: self.app.is_marked(&e.path),
                             ..Default::default()
@@ -3906,6 +3914,30 @@ fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// `ScrollArea::show_rows` (only the visible rows are built), which can also
+/// scroll to row `follow.0` even though that row may not be built yet.
+fn show_list(
+    ui: &mut Ui,
+    area: ScrollArea,
+    row_height: f32,
+    rows: usize,
+    follow: Option<(usize, Option<egui::Align>)>,
+    add_rows: impl FnOnce(&mut Ui, std::ops::Range<usize>),
+) {
+    area.show_rows(ui, row_height, rows, |ui, range| {
+        if let Some((row, align)) = follow.filter(|(row, _)| *row < rows) {
+            let step = row_height + ui.spacing().item_spacing.y;
+            let top = ui.max_rect().top() + (row as f32 - range.start as f32) * step;
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(ui.max_rect().left(), top),
+                egui::vec2(ui.available_width(), row_height),
+            );
+            ui.scroll_to_rect(rect, align);
+        }
+        add_rows(ui, range);
+    });
 }
 
 #[derive(Default, Clone, Copy)]

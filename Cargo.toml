@@ -1,6 +1,6 @@
 [package]
 name = "fm"
-version = "0.4.7"
+version = "0.4.8"
 edition = "2024"
 description = "Keyboard-first GUI file manager with vim keys (yazi-like)"
 license = "MIT"
@@ -33,3 +33,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # highlighting are painfully slow unoptimized. Our own crate stays fast to compile.
 [profile.dev.package."*"]
 opt-level = 2
+
+# A smaller, faster app: optimise across crates, at the cost of a slower
+# release build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

@@ -158,6 +158,29 @@ pub const THEMES: &[Theme] = &[
         syntax: "base16-ocean.dark",
         code: None,
     },
+    // Charcoal, white text and soft muted colors: the same look as a plain
+    // black-and-white kitty / Neovim setup.
+    Theme {
+        name: "mono",
+        label: "Mono",
+        palette: palette(
+            true,
+            [
+                0x262626, 0x212121, 0x303030, 0x444444, 0xe6e6e6, 0x9a9a9a, 0xffffff, 0x4a4a4a,
+                0xffffff, 0x303030,
+            ],
+        ),
+        accents: accents([0xffffff, 0x8cbcbc, 0xd9c080, 0x9dbf8e, 0xd98080]),
+        icons: icons([
+            0xe6e6e6, 0x8caad0, 0xc8c8c8, 0xb89ac4, 0xd98080, 0x8cbcbc, 0xd9c080, 0x9dbf8e,
+            0x808080,
+        ]),
+        syntax: "Mono",
+        code: code([
+            0xe6e6e6, 0x8a8a8a, 0xffffff, 0xb3c2a8, 0xe6e6e6, 0xe6e6e6, 0xffffff, 0xa9b8cc,
+            0xb4b4b4, 0xffffff, 0xe6e6e6,
+        ]),
+    },
     Theme {
         name: "tokyo-night",
         label: "Tokyo Night",
