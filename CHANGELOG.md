@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.9
 
 - Fixed: shortcuts only worked with an English keyboard. They now go by the key you press when the keyboard is set to Ukrainian, Japanese or another non-Latin layout. Searches, names and the `:` line still get the letters you type.
 
