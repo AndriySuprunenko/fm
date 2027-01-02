@@ -700,8 +700,18 @@ impl Gui {
                 self.on_token(ctx, &token);
             }
         }
-        for token in key_tokens(ctx) {
-            self.on_token(ctx, &token);
+        let events = ctx.input(|i| i.events.clone());
+        for key in key_tokens(&events, non_latin_input) {
+            // Names and searches get what was typed, shortcuts the key.
+            let typing = self.mode.is_prompt() || self.mode == Mode::Finder;
+            let token = if typing {
+                key.typed
+            } else {
+                key.shortcut(|t| self.keys.keymap().uses(t))
+            };
+            if let Some(token) = token {
+                self.on_token(ctx, &token);
+            }
         }
     }
 
@@ -3728,36 +3738,152 @@ fn scroll_key(token: &str, ctx: &Context) -> Option<f32> {
     })
 }
 
-/// Turn this frame's input events into key tokens: printable characters
-/// come from Text events (so `G`, `?`, `:` respect the keyboard layout),
-/// everything else from Key events.
-fn key_tokens(ctx: &Context) -> Vec<String> {
-    ctx.input(|i| {
-        let mut out = Vec::new();
-        for ev in &i.events {
-            match ev {
-                egui::Event::Text(t) => {
-                    out.extend(t.chars().map(|c| {
-                        if c == ' ' {
-                            "<Space>".into()
-                        } else {
-                            c.to_string()
-                        }
-                    }));
-                }
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    out.extend(special_key(*key, *modifiers));
-                }
-                _ => {}
-            }
+/// One key press. `typed` is what it typed in the current keyboard layout;
+/// `latin` what the same key types on a US keyboard, set only when the
+/// layout is not a Latin one (Ukrainian, Japanese …), so that shortcuts
+/// work without switching back to English.
+#[derive(Debug, Clone, PartialEq)]
+struct KeyToken {
+    typed: Option<String>,
+    latin: Option<String>,
+}
+
+impl KeyToken {
+    fn typed(token: String) -> Self {
+        KeyToken {
+            typed: Some(token),
+            latin: None,
         }
-        out
-    })
+    }
+
+    /// The token to look up in the keymap. A letter of another alphabet
+    /// that the config binds itself (`down = "о"`) stays as typed.
+    fn shortcut(self, bound: impl Fn(&str) -> bool) -> Option<String> {
+        match &self.typed {
+            Some(t) if !t.is_ascii() && bound(t) => self.typed,
+            _ => self.latin.or(self.typed),
+        }
+    }
+}
+
+/// Turn a frame's input events into key tokens: printable characters come
+/// from Text events (so `G`, `?`, `:` respect the keyboard layout),
+/// everything else from Key events. `non_latin` tells whether the keyboard
+/// is set to a layout or input method without Latin letters.
+fn key_tokens(events: &[egui::Event], non_latin: impl Fn() -> bool) -> Vec<KeyToken> {
+    let mut out = Vec::new();
+    // The key a Text event comes from is the Key event just before it.
+    let mut last: Option<(Key, Modifiers)> = None;
+    for (i, ev) in events.iter().enumerate() {
+        match ev {
+            egui::Event::Text(t) => {
+                let key = last.take().filter(|(_, m)| !m.alt);
+                let mut chars = t.chars();
+                let single = chars.next().filter(|_| chars.next().is_none());
+                let latin = match (key, single) {
+                    (Some((key, m)), Some(c)) if is_foreign(c) || non_latin() => {
+                        us_key(key, c.is_uppercase() || (m.shift && !c.is_lowercase()))
+                    }
+                    _ => None,
+                };
+                for c in t.chars() {
+                    out.push(KeyToken {
+                        typed: Some(char_token(c)),
+                        latin: latin.map(char_token),
+                    });
+                }
+            }
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                last = physical_key.map(|k| (k, *modifiers));
+                if let Some(token) = special_key(*key, *modifiers) {
+                    out.push(KeyToken::typed(token));
+                    continue;
+                }
+                // An input method may keep the text to itself.
+                let silent = !matches!(events.get(i + 1), Some(egui::Event::Text(_)));
+                let plain = !modifiers.alt && !modifiers.ctrl && !modifiers.command;
+                if silent && plain {
+                    let latin = physical_key.and_then(|k| us_key(k, modifiers.shift));
+                    if let Some(c) = latin.filter(|_| non_latin()) {
+                        out.push(KeyToken {
+                            typed: None,
+                            latin: Some(char_token(c)),
+                        });
+                    }
+                }
+            }
+            _ => last = None,
+        }
+    }
+    out
+}
+
+fn char_token(c: char) -> String {
+    match c {
+        ' ' => "<Space>".into(),
+        c => c.to_string(),
+    }
+}
+
+/// A character from outside the Latin alphabets: Cyrillic, kana … and the
+/// yen sign Japanese input types for a backslash. `é` or `ß` are not.
+fn is_foreign(c: char) -> bool {
+    c > '\u{24f}' || c == '¥'
+}
+
+/// What a key types on a US keyboard.
+fn us_key(key: Key, shift: bool) -> Option<char> {
+    let name = key.name();
+    if let (1, Some(c)) = (name.len(), name.chars().next()) {
+        if c.is_ascii_alphabetic() {
+            return Some(if shift {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            });
+        }
+    }
+    let (plain, shifted) = match key {
+        Key::Space => (' ', ' '),
+        Key::Num0 => ('0', ')'),
+        Key::Num1 => ('1', '!'),
+        Key::Num2 => ('2', '@'),
+        Key::Num3 => ('3', '#'),
+        Key::Num4 => ('4', '$'),
+        Key::Num5 => ('5', '%'),
+        Key::Num6 => ('6', '^'),
+        Key::Num7 => ('7', '&'),
+        Key::Num8 => ('8', '*'),
+        Key::Num9 => ('9', '('),
+        Key::Backtick => ('`', '~'),
+        Key::Minus => ('-', '_'),
+        Key::Equals => ('=', '+'),
+        Key::Plus => ('+', '+'),
+        Key::OpenBracket => ('[', '{'),
+        Key::CloseBracket => (']', '}'),
+        Key::Backslash => ('\\', '|'),
+        Key::Semicolon => (';', ':'),
+        Key::Quote => ('\'', '"'),
+        Key::Comma => (',', '<'),
+        Key::Period => ('.', '>'),
+        Key::Slash => ('/', '?'),
+        _ => return None,
+    };
+    Some(if shift { shifted } else { plain })
+}
+
+/// Whether the keyboard is set to a layout without Latin letters.
+fn non_latin_input() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::non_latin_layout();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 fn special_key(key: Key, m: Modifiers) -> Option<String> {
@@ -4851,4 +4977,74 @@ impl eframe::App for Gui {
 /// Present while the sidebar is hidden.
 fn sidebar_file() -> Option<PathBuf> {
     Some(crate::jump::data_dir()?.join("sidebar-hidden"))
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    fn press(key: Key, text: &str, shift: bool) -> Vec<egui::Event> {
+        let mut events = vec![egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }];
+        if !text.is_empty() {
+            events.push(egui::Event::Text(text.into()));
+        }
+        events
+    }
+
+    /// (typed, shortcut) for one key press.
+    fn token(key: Key, text: &str, shift: bool, non_latin: bool) -> (String, String) {
+        let tokens = key_tokens(&press(key, text, shift), || non_latin);
+        assert_eq!(tokens.len(), 1, "{key:?} {text:?}");
+        let typed = tokens[0].typed.clone().unwrap_or_default();
+        (typed, tokens[0].clone().shortcut(|_| false).unwrap())
+    }
+
+    #[test]
+    fn shortcuts_work_in_ukrainian() {
+        let shortcut = |key, text, shift| token(key, text, shift, true).1;
+        assert_eq!(shortcut(Key::J, "о", false), "j");
+        assert_eq!(shortcut(Key::G, "П", true), "G");
+        // These keys type ASCII, only a different character.
+        assert_eq!(shortcut(Key::Slash, ".", false), "/");
+        assert_eq!(shortcut(Key::Slash, ",", true), "?");
+        assert_eq!(shortcut(Key::Period, "ю", false), ".");
+        assert_eq!(shortcut(Key::Semicolon, "Ж", true), ":");
+        assert_eq!(shortcut(Key::Quote, "є", false), "'");
+        // Names and searches still get the typed letter.
+        assert_eq!(token(Key::J, "о", false, true).0, "о");
+    }
+
+    #[test]
+    fn shortcuts_work_in_japanese() {
+        // Kana, Latin letters, or no text at all from the input method.
+        assert_eq!(token(Key::J, "ま", false, false).1, "j");
+        assert_eq!(token(Key::J, "j", false, true).1, "j");
+        assert_eq!(token(Key::J, "", false, true).1, "j");
+        assert_eq!(token(Key::Backslash, "¥", false, false).1, "\\");
+        assert_eq!(token(Key::Space, "\u{3000}", false, false).1, "<Space>");
+    }
+
+    #[test]
+    fn latin_layouts_keep_what_they_type() {
+        // AZERTY: the key at Q types "a"; é, and ":" without Shift.
+        for (key, text) in [(Key::Q, "a"), (Key::Num2, "é"), (Key::Period, ":")] {
+            assert_eq!(token(key, text, false, false).1, text);
+        }
+        assert!(key_tokens(&press(Key::J, "", false), || false).is_empty());
+    }
+
+    #[test]
+    fn a_bound_foreign_letter_wins() {
+        let t = key_tokens(&press(Key::J, "о", false), || true).remove(0);
+        assert_eq!(t.shortcut(|t| t == "о").as_deref(), Some("о"));
+    }
 }

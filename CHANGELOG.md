@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: shortcuts only worked with an English keyboard. They now go by the key you press when the keyboard is set to Ukrainian, Japanese or another non-Latin layout. Searches, names and the `:` line still get the letters you type.
+
 ## 0.4.8
 
 - **Mono theme:** charcoal background, white text and soft muted colors, with a matching code theme. Set `mode = "mono"` (or `dark = "mono"`) under `[theme]`, or pick it in Settings.

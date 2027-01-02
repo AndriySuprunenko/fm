@@ -102,6 +102,47 @@ pub fn system_dark() -> Option<bool> {
     Some(name.to_string().contains("Dark"))
 }
 
+// Text Input Sources: the keyboard layout in use. Main thread only.
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyInputSourceIsASCIICapable: *const std::ffi::c_void;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut std::ffi::c_void;
+    fn TISCopyCurrentKeyboardInputSource() -> *mut std::ffi::c_void;
+    fn TISGetInputSourceProperty(
+        source: *mut std::ffi::c_void,
+        key: *const std::ffi::c_void,
+    ) -> *const std::ffi::c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFBooleanGetValue(boolean: *const std::ffi::c_void) -> u8;
+    fn CFRelease(object: *const std::ffi::c_void);
+}
+
+/// Whether the keyboard is set to something that types no Latin letters:
+/// a layout such as Ukrainian, or an input method such as Japanese.
+pub fn non_latin_layout() -> bool {
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // SAFETY: on the main thread; the "Copy" calls return objects we own and
+    // release, the property belongs to the source and is read before that.
+    let latin = |source: *mut std::ffi::c_void| unsafe {
+        if source.is_null() {
+            return true;
+        }
+        let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable);
+        let latin = value.is_null() || CFBooleanGetValue(value) != 0;
+        CFRelease(source);
+        latin
+    };
+    unsafe {
+        !latin(TISCopyCurrentKeyboardInputSource())
+            || !latin(TISCopyCurrentKeyboardLayoutInputSource())
+    }
+}
+
 /// Install the reopen handler once. AppKit installs its own handlers while
 /// launching, so this has to run after that (the first close is late enough).
 fn listen_for_reopen(ctx: &eframe::egui::Context) {

@@ -594,6 +594,12 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    /// Whether any shortcut contains this key.
+    pub fn uses(&self, token: &str) -> bool {
+        let mut seqs = self.bindings.iter().flat_map(|b| &b.seqs);
+        seqs.any(|seq| seq.iter().any(|t| t == token))
+    }
+
     /// Build the keymap: defaults, with config overrides applied.
     ///
     /// Setting an action in the config replaces its default keys, and any
